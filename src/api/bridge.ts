@@ -428,6 +428,8 @@ export const api = {
 
   getAppVersion: () => invoke<string>("get_app_version"),
   exitApp: () => invoke<void>("exit_app"),
+  readClipboard: () => invoke<string>("clipboard_read_text"),
+  writeClipboard: (text: string) => invoke<void>("clipboard_write_text", { text }),
   openExternalUrl: (url: string) => invoke<void>("open_external_url", { url }),
   shellMenuStatus: () => invoke<boolean>("shell_menu_status"),
   setShellContextMenu: (enabled: boolean) =>

@@ -887,6 +887,22 @@ fn exit_app(app: tauri::AppHandle) {
 }
 
 #[tauri::command]
+fn clipboard_read_text() -> Result<String, String> {
+    let mut clipboard = arboard::Clipboard::new().map_err(|e| e.to_string())?;
+    match clipboard.get_text() {
+        Ok(text) => Ok(text),
+        Err(arboard::Error::ContentNotAvailable) => Ok(String::new()),
+        Err(e) => Err(e.to_string()),
+    }
+}
+
+#[tauri::command]
+fn clipboard_write_text(text: String) -> Result<(), String> {
+    let mut clipboard = arboard::Clipboard::new().map_err(|e| e.to_string())?;
+    clipboard.set_text(text).map_err(|e| e.to_string())
+}
+
+#[tauri::command]
 fn open_external_url(url: String) -> Result<(), String> {
     if !url.starts_with("https://") && !url.starts_with("http://") {
         return Err("仅支持打开 http/https 链接".to_string());
@@ -1043,6 +1059,8 @@ pub fn run() {
             workspace_search,
             get_app_version,
             exit_app,
+            clipboard_read_text,
+            clipboard_write_text,
             open_external_url,
             shell_menu_status,
             set_shell_context_menu,

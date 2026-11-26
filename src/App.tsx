@@ -571,7 +571,7 @@ export default function App() {
             if (!id) return;
             const text = await api.selectedText(id);
             if (text) {
-              await navigator.clipboard.writeText(text);
+              await api.writeClipboard(text);
               await runBufferAction(api.backspace);
             }
           },
@@ -584,7 +584,7 @@ export default function App() {
             const id = activeTabId();
             if (!id) return;
             const text = await api.selectedText(id);
-            if (text) await navigator.clipboard.writeText(text);
+            if (text) await api.writeClipboard(text);
           },
         },
         {
@@ -592,7 +592,7 @@ export default function App() {
           label: t().cmdPaste,
           shortcut: "Ctrl+V",
           action: async () => {
-            const text = await navigator.clipboard.readText();
+            const text = await api.readClipboard();
             if (text) await runBufferAction((id, s, c) => api.insertText(id, text, s, c));
           },
         },

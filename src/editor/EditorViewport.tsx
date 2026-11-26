@@ -474,21 +474,21 @@ export function EditorViewport(props: EditorViewportProps) {
   const doCopy = async () => {
     if (!props.tabId) return;
     const text = await api.selectedText(props.tabId);
-    if (text) await navigator.clipboard.writeText(text);
+    if (text) await api.writeClipboard(text);
   };
 
   const doCut = async () => {
     if (!props.tabId) return;
     const text = await api.selectedText(props.tabId);
     if (text) {
-      await navigator.clipboard.writeText(text);
+      await api.writeClipboard(text);
       await applyAndSync((id, s, c) => api.backspace(id, s, c));
     }
   };
 
   const doPaste = async () => {
     if (!props.tabId) return;
-    const text = await navigator.clipboard.readText();
+    const text = await api.readClipboard();
     if (text) {
       await applyAndSync((id, s, c) => api.insertText(id, text, s, c));
     }
