@@ -151,6 +151,43 @@ export type MoveDir =
   | "doc_start"
   | "doc_end";
 
+const CODE_AND_TEXT_FILTERS = [
+  { name: "All Files", extensions: ["*"] },
+  { name: "Plain Text", extensions: ["txt", "log", "text"] },
+  { name: "Markdown", extensions: ["md", "markdown", "mdown", "mdx"] },
+  { name: "Batch File", extensions: ["bat", "cmd"] },
+  { name: "C", extensions: ["c", "h"] },
+  { name: "C#", extensions: ["cs", "csx"] },
+  { name: "C++", extensions: ["cpp", "cc", "cxx", "hpp", "hh", "hxx", "h"] },
+  { name: "CSS / SCSS / Less", extensions: ["css", "scss", "sass", "less"] },
+  { name: "CSV / TSV", extensions: ["csv", "tsv"] },
+  { name: "Dart", extensions: ["dart"] },
+  { name: "Diff / Patch", extensions: ["diff", "patch"] },
+  { name: "Docker", extensions: ["dockerfile"] },
+  { name: "Env / Config", extensions: ["env", "ini", "cfg", "conf", "properties"] },
+  { name: "Go", extensions: ["go"] },
+  { name: "GraphQL", extensions: ["graphql", "gql"] },
+  { name: "HTML", extensions: ["html", "htm", "xhtml"] },
+  { name: "Java", extensions: ["java"] },
+  { name: "JavaScript", extensions: ["js", "jsx", "mjs", "cjs"] },
+  { name: "JSON", extensions: ["json", "jsonc", "json5"] },
+  { name: "Kotlin", extensions: ["kt", "kts"] },
+  { name: "Lua", extensions: ["lua"] },
+  { name: "PHP", extensions: ["php", "phtml"] },
+  { name: "PowerShell", extensions: ["ps1", "psm1", "psd1"] },
+  { name: "Python", extensions: ["py", "pyi", "pyw"] },
+  { name: "Ruby", extensions: ["rb", "rake", "gemspec"] },
+  { name: "Rust", extensions: ["rs"] },
+  { name: "Shell / Bash", extensions: ["sh", "bash", "zsh", "fish"] },
+  { name: "SQL", extensions: ["sql"] },
+  { name: "SVG / XML", extensions: ["xml", "svg", "plist", "xsd", "xsl"] },
+  { name: "Swift", extensions: ["swift"] },
+  { name: "TOML", extensions: ["toml"] },
+  { name: "TypeScript", extensions: ["ts", "tsx", "mts", "cts"] },
+  { name: "Vue / Svelte", extensions: ["vue", "svelte"] },
+  { name: "YAML", extensions: ["yaml", "yml"] },
+];
+
 export const api = {
   restoreOrInitSession: (viewportLines: number) =>
     invoke<InitSessionResponse>("restore_or_init_session", { viewportLines }),
@@ -441,12 +478,21 @@ export const api = {
   },
 
   pickFile: async (): Promise<string | null> => {
-    const res = await openDialog({ directory: false, multiple: false, title: "打开文件" });
+    const res = await openDialog({
+      directory: false,
+      multiple: false,
+      title: "打开文件",
+      filters: CODE_AND_TEXT_FILTERS,
+    });
     return typeof res === "string" ? res : null;
   },
 
   pickSavePath: async (defaultName?: string): Promise<string | null> => {
-    const res = await saveDialog({ title: "保存文件", defaultPath: defaultName });
+    const res = await saveDialog({
+      title: "保存文件",
+      defaultPath: defaultName,
+      filters: CODE_AND_TEXT_FILTERS,
+    });
     return typeof res === "string" ? res : null;
   },
 
