@@ -4,13 +4,13 @@ import { AccentColor, api, FontFamilyId, StartupMode, ThemeMode } from "../api/b
 import { I18nDict, Locale } from "../i18n";
 
 const ACCENT_PRESETS: { id: AccentColor; swatch: string; zh: string; en: string }[] = [
+  { id: "slate", swatch: "#94a3b8", zh: "极简银", en: "Slate" },
   { id: "blue", swatch: "#2563eb", zh: "科技蓝", en: "Tech Blue" },
   { id: "indigo", swatch: "#6366f1", zh: "深空靛", en: "Indigo" },
   { id: "violet", swatch: "#a855f7", zh: "星云紫", en: "Violet" },
   { id: "emerald", swatch: "#10b981", zh: "翡翠绿", en: "Emerald" },
   { id: "amber", swatch: "#f59e0b", zh: "琥珀金", en: "Amber" },
   { id: "rose", swatch: "#f43f5e", zh: "珊瑚粉", en: "Rose" },
-  { id: "slate", swatch: "#94a3b8", zh: "极简银", en: "Slate" },
 ];
 
 interface SettingsDialogProps {
@@ -35,13 +35,13 @@ interface SettingsDialogProps {
 
 export function SettingsDialog(props: SettingsDialogProps) {
   let dialogRef: HTMLDialogElement | undefined;
-  const [appVersion, setAppVersion] = createSignal("0.1.3");
+  const [appVersion, setAppVersion] = createSignal("0.1.4");
   const [shellMenuEnabled, setShellMenuEnabled] = createSignal(false);
   const [shellBusy, setShellBusy] = createSignal(false);
 
   onMount(() => {
-    api.getAppVersion().then(setAppVersion).catch(() => {});
-    api.shellMenuStatus().then(setShellMenuEnabled).catch(() => {});
+    api.getAppVersion().then(setAppVersion).catch(() => { });
+    api.shellMenuStatus().then(setShellMenuEnabled).catch(() => { });
 
     if (!dialogRef) return;
     const dlg = dialogRef;
@@ -77,7 +77,7 @@ export function SettingsDialog(props: SettingsDialogProps) {
   createEffect(() => {
     if (!dialogRef) return;
     if (props.open) {
-      api.shellMenuStatus().then(setShellMenuEnabled).catch(() => {});
+      api.shellMenuStatus().then(setShellMenuEnabled).catch(() => { });
       if (!dialogRef.open) dialogRef.showModal();
     } else if (dialogRef.open) {
       dialogRef.close();
@@ -284,7 +284,7 @@ export function SettingsDialog(props: SettingsDialogProps) {
           class="settings-link"
           title="https://github.com/cccbit/Reoo.git"
           onClick={() =>
-            api.openExternalUrl("https://github.com/cccbit/Reoo.git").catch(() => {})
+            api.openExternalUrl("https://github.com/cccbit/Reoo.git").catch(() => { })
           }
         >
           <span>GitHub · cccbit/Reoo</span>

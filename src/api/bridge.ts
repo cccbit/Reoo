@@ -39,6 +39,14 @@ export interface SelectionRangeView {
   end_col: number;
 }
 
+export interface CursorStateSnapshot {
+  cursors: CursorView[];
+  selections: SelectionRangeView[];
+  primary_line: number;
+  primary_col: number;
+  cursor_count: number;
+}
+
 export interface ViewportSnapshot {
   total_lines: number;
   total_chars: number;
@@ -54,6 +62,7 @@ export interface ViewportSnapshot {
   line_ending: "LF" | "CRLF";
   language: string;
   large_file_mode: boolean;
+  is_binary: boolean;
   version: number;
 }
 
@@ -139,6 +148,12 @@ export interface SearchMatch {
   start_char: number;
   end_char: number;
   line_text: string;
+}
+
+export interface MinimapRow {
+  indent: number;
+  len: number;
+  tone: number;
 }
 
 export type MoveDir =
@@ -254,6 +269,9 @@ export const api = {
   getViewport: (tabId: string, startLine: number, lineCount: number) =>
     invoke<ViewportSnapshot>("get_viewport", { tabId, startLine, lineCount }),
 
+  getMinimap: (tabId: string, maxRows = 1200) =>
+    invoke<MinimapRow[]>("buffer_minimap", { tabId, maxRows }),
+
   insertText: (tabId: string, text: string, startLine: number, lineCount: number) =>
     invoke<ViewportSnapshot>("buffer_insert_text", { tabId, text, startLine, lineCount }),
 
@@ -295,6 +313,14 @@ export const api = {
       extend,
       startLine,
       lineCount,
+    }),
+
+  setCursorFast: (tabId: string, line: number, col: number, extend: boolean) =>
+    invoke<CursorStateSnapshot>("buffer_set_cursor_fast", {
+      tabId,
+      line,
+      col,
+      extend,
     }),
 
   addCursor: (
@@ -362,6 +388,47 @@ export const api = {
   formatDocument: (tabId: string, startLine: number, lineCount: number) =>
     invoke<ViewportSnapshot>("buffer_format_document", {
       tabId,
+      startLine,
+      lineCount,
+    }),
+
+  setLanguage: (
+    tabId: string,
+    language: string,
+    startLine: number,
+    lineCount: number
+  ) =>
+    invoke<ViewportSnapshot>("buffer_set_language", {
+      tabId,
+      language,
+      startLine,
+      lineCount,
+    }),
+
+  setLineEnding: (
+    tabId: string,
+    lineEnding: "LF" | "CRLF",
+    startLine: number,
+    lineCount: number
+  ) =>
+    invoke<ViewportSnapshot>("buffer_set_line_ending", {
+      tabId,
+      lineEnding,
+      startLine,
+      lineCount,
+    }),
+
+  setIndentation: (
+    tabId: string,
+    tabSize: number,
+    useSpaces: boolean,
+    startLine: number,
+    lineCount: number
+  ) =>
+    invoke<ViewportSnapshot>("buffer_set_indentation", {
+      tabId,
+      tabSize,
+      useSpaces,
       startLine,
       lineCount,
     }),
@@ -468,6 +535,14 @@ export const api = {
   readClipboard: () => invoke<string>("clipboard_read_text"),
   writeClipboard: (text: string) => invoke<void>("clipboard_write_text", { text }),
   openExternalUrl: (url: string) => invoke<void>("open_external_url", { url }),
+  revealInExplorer: (path: string) => invoke<void>("fs_reveal_in_explorer", { path }),
+  fsRename: (oldPath: string, newName: string) =>
+    invoke<string>("fs_rename", { oldPath, newName }),
+  fsDelete: (path: string) => invoke<void>("fs_delete", { path }),
+  fsPaste: (srcPath: string, destDir: string, isCut: boolean) =>
+    invoke<string>("fs_paste", { srcPath, destDir, isCut }),
+  fsCreateEntry: (parentDir: string, name: string, isDir: boolean) =>
+    invoke<string>("fs_create_entry", { parentDir, name, isDir }),
   shellMenuStatus: () => invoke<boolean>("shell_menu_status"),
   setShellContextMenu: (enabled: boolean) =>
     invoke<boolean>("set_shell_context_menu", { enabled }),

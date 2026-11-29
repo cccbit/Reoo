@@ -41,7 +41,7 @@ impl Default for AppState {
             workspace_root: Mutex::new(None),
             theme: Mutex::new("system".to_string()),
             locale: Mutex::new("zh".to_string()),
-            accent: Mutex::new("blue".to_string()),
+            accent: Mutex::new("slate".to_string()),
             startup_mode: Mutex::new("new_session".to_string()),
             word_wrap: Mutex::new(true),
             font_size: Mutex::new(14),

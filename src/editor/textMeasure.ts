@@ -2,6 +2,7 @@ import { SWATCH_SLOT_WIDTH } from "./colorSwatch";
 
 let measureCtx: CanvasRenderingContext2D | null = null;
 let cachedFont = "";
+let charWidthCache = new Map<string, number>();
 
 function getCtx(font: string): CanvasRenderingContext2D {
   if (!measureCtx) {
@@ -11,8 +12,22 @@ function getCtx(font: string): CanvasRenderingContext2D {
   if (cachedFont !== font) {
     measureCtx.font = font;
     cachedFont = font;
+    charWidthCache = new Map<string, number>();
   }
   return measureCtx;
+}
+
+/** O(1) 缓存单字符像素宽度，避免长单行（如压缩 JS）反复调用 Canvas measureText */
+export function measureCharWidth(ch: string, font: string): number {
+  const ctx = getCtx(font);
+  const key = ch === "\t" ? "    " : ch;
+  const cached = charWidthCache.get(key);
+  if (cached !== undefined) return cached;
+  const w = ctx.measureText(key).width;
+  if (charWidthCache.size < 4096) {
+    charWidthCache.set(key, w);
+  }
+  return w;
 }
 
 export function makeCanvasFont(fontSize: number, fontFamilyCss: string): string {
@@ -25,12 +40,8 @@ export interface VisualRow {
   endCol: number;
 }
 
-function expandTabs(str: string): string {
-  return str.replace(/\t/g, "    ");
-}
-
 /**
- * 精确测量某行（或子行切片）前 col 个 Unicode 字符的像素宽度（自动计入颜色小方块占位）
+ * 基于单字符缓存 O(col) 极速测量前 col 个字符像素宽度（零字符串拼接、零整串 Canvas 排版）
  */
 export function measurePrefixWidth(
   text: string,
@@ -38,18 +49,38 @@ export function measurePrefixWidth(
   swatchCols: number[] = [],
   font: string
 ): number {
-  let swatchOffset = 0;
+  let acc = 0;
   for (const sc of swatchCols) {
     if (sc < col) {
-      swatchOffset += SWATCH_SLOT_WIDTH;
+      acc += SWATCH_SLOT_WIDTH;
     } else {
       break;
     }
   }
-  if (col <= 0) return swatchOffset;
-  const chars = Array.from(text);
-  const prefix = chars.slice(0, col).join("");
-  return getCtx(font).measureText(expandTabs(prefix)).width + swatchOffset;
+  if (col <= 0 || !text) return acc;
+
+  let count = 0;
+  for (const ch of text) {
+    if (count >= col) break;
+    acc += measureCharWidth(ch, font);
+    count++;
+  }
+  return acc;
+}
+
+/**
+ * 极速测量整行像素总宽度（用于不自动换行模式下精确撑开底部横向滚动条宽度）
+ */
+export function measureLineWidth(
+  text: string,
+  swatchCount: number,
+  font: string
+): number {
+  let acc = swatchCount * SWATCH_SLOT_WIDTH;
+  for (const ch of text) {
+    acc += measureCharWidth(ch, font);
+  }
+  return acc;
 }
 
 /**
@@ -62,31 +93,29 @@ export function hitTestColumn(
   font: string
 ): number {
   if (targetX <= 0 || !text) return 0;
-  const ctx = getCtx(font);
-  const chars = Array.from(text);
   const swatchSet = swatchCols.length > 0 ? new Set(swatchCols) : null;
   let acc = 0;
+  let i = 0;
 
-  for (let i = 0; i < chars.length; i++) {
+  for (const ch of text) {
     if (swatchSet?.has(i)) {
       if (targetX < acc + SWATCH_SLOT_WIDTH * 0.5) {
         return i;
       }
       acc += SWATCH_SLOT_WIDTH;
     }
-    const ch = chars[i] === "\t" ? "    " : chars[i];
-    const w = ctx.measureText(ch).width;
+    const w = measureCharWidth(ch, font);
     if (acc + w * 0.5 >= targetX) {
       return i;
     }
     acc += w;
+    i++;
   }
-  return chars.length;
+  return i;
 }
 
 /**
- * 确定性自动换行布局拆分：将单行文本按可用像素宽度切分为若干等高视觉子行。
- * 当 maxWidth <= 0（关闭自动换行）时直接返回单行，保持零额外开销。
+ * 确定性自动换行布局拆分：基于字符宽度缓存实现 O(N) 极速拆分。
  */
 export function wrapLineIntoVisualRows(
   lineText: string,
@@ -94,21 +123,25 @@ export function wrapLineIntoVisualRows(
   swatchCols: number[],
   font: string
 ): VisualRow[] {
-  const chars = Array.from(lineText);
-  if (maxWidth <= 0 || chars.length === 0) {
-    return [{ rowIndex: 0, startCol: 0, endCol: chars.length }];
+  if (!lineText) {
+    return [{ rowIndex: 0, startCol: 0, endCol: 0 }];
+  }
+  if (maxWidth <= 0) {
+    // 不自动换行快路径：仅计数 Unicode 字符长度
+    let len = 0;
+    for (const _ch of lineText) len++;
+    return [{ rowIndex: 0, startCol: 0, endCol: len }];
   }
 
-  const ctx = getCtx(font);
   const swatchSet = swatchCols.length > 0 ? new Set(swatchCols) : null;
   const rows: VisualRow[] = [];
   let rowStart = 0;
   let acc = 0;
+  let i = 0;
 
-  for (let i = 0; i < chars.length; i++) {
+  for (const ch of lineText) {
     const sw = swatchSet?.has(i) ? SWATCH_SLOT_WIDTH : 0;
-    const ch = chars[i] === "\t" ? "    " : chars[i];
-    const w = ctx.measureText(ch).width + sw;
+    const w = measureCharWidth(ch, font) + sw;
 
     if (i > rowStart && acc + w > maxWidth) {
       rows.push({ rowIndex: rows.length, startCol: rowStart, endCol: i });
@@ -117,8 +150,9 @@ export function wrapLineIntoVisualRows(
     } else {
       acc += w;
     }
+    i++;
   }
 
-  rows.push({ rowIndex: rows.length, startCol: rowStart, endCol: chars.length });
+  rows.push({ rowIndex: rows.length, startCol: rowStart, endCol: i });
   return rows;
 }

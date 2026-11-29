@@ -1,4 +1,4 @@
-import { For, Show, createEffect, createMemo, createSignal, onCleanup, onMount } from "solid-js";
+import { batch, For, Show, createEffect, createMemo, createSignal, onCleanup, onMount } from "solid-js";
 import {
   FilePlus2,
   Maximize2,
@@ -23,6 +23,7 @@ import {
 } from "./api/bridge";
 import { getDict, Locale } from "./i18n";
 import { EditorViewport, FindMode } from "./editor/EditorViewport";
+import { DictionaryId } from "./editor/spellCheck";
 import { Sidebar } from "./components/Sidebar";
 import { CommandPalette, PaletteCommand } from "./components/CommandPalette";
 import { SettingsDialog } from "./components/SettingsDialog";
@@ -60,9 +61,16 @@ export default function App() {
   const [workspaceFiles, setWorkspaceFiles] = createSignal<WorkspaceFileEntry[]>([]);
   const [theme, setTheme] = createSignal<ThemeMode>("system");
   const [locale, setLocale] = createSignal<Locale>("zh");
-  const [accent, setAccent] = createSignal<AccentColor>("blue");
+  const [accent, setAccent] = createSignal<AccentColor>("slate");
+  const isMac = navigator.userAgent.includes("Macintosh");
   const [startupMode, setStartupMode] = createSignal<StartupMode>("new_session");
   const [wordWrap, setWordWrap] = createSignal<boolean>(true);
+  const [wrapColumn, setWrapColumn] = createSignal<number>(0);
+  const [tabSize, setTabSize] = createSignal<number>(4);
+  const [useSpaces, setUseSpaces] = createSignal<boolean>(true);
+  const [spellCheck, setSpellCheck] = createSignal<boolean>(false);
+  const [dictionary, setDictionary] = createSignal<DictionaryId>("en_US");
+  const [showMinimap, setShowMinimap] = createSignal<boolean>(true);
   const [fontSize, setFontSize] = createSignal<number>(14);
   const [fontFamily, setFontFamily] = createSignal<FontFamilyId>("default");
   const [systemPrefersDark, setSystemPrefersDark] = createSignal(
@@ -168,7 +176,7 @@ export default function App() {
       setAccent(
         init.accent && init.accent !== ("cyan" as string)
           ? (init.accent as AccentColor)
-          : "blue"
+          : "slate"
       );
       setStartupMode(
         init.startup_mode === "restore_session" ? "restore_session" : "new_session"
@@ -203,6 +211,9 @@ export default function App() {
         e.preventDefault();
         setPalettePrefix(">");
         setPaletteOpen(true);
+      } else if (e.key === "F6") {
+        e.preventDefault();
+        setSpellCheck((v) => !v);
       } else if (ctrl && !shift && lower === "p") {
         e.preventDefault();
         setPalettePrefix("");
@@ -286,11 +297,14 @@ export default function App() {
     setViewport(vp);
     const id = activeTabId();
     if (id) {
-      setTabs((prev) =>
-        prev.map((item) =>
-          item.id === id ? { ...item, dirty: vp.dirty, language: vp.language } : item
-        )
-      );
+      const cur = tabs().find((item) => item.id === id);
+      if (cur && (cur.dirty !== vp.dirty || cur.language !== vp.language)) {
+        setTabs((prev) =>
+          prev.map((item) =>
+            item.id === id ? { ...item, dirty: vp.dirty, language: vp.language } : item
+          )
+        );
+      }
     }
     scheduleHotExitSave();
   };
@@ -306,10 +320,12 @@ export default function App() {
   };
 
   const switchTab = async (tabId: string) => {
-    setActiveTabId(tabId);
     currentStartLine = 0;
     const vp = await api.getViewport(tabId, 0, currentVisibleLines);
-    setViewport(vp);
+    batch(() => {
+      setActiveTabId(tabId);
+      setViewport(vp);
+    });
     requestEditorFocus();
     scheduleHotExitSave();
   };
@@ -317,11 +333,13 @@ export default function App() {
   const handleOpenFile = async (path: string, line?: number) => {
     const start = line !== undefined ? Math.max(0, line - 6) : 0;
     const res = await api.openFile(path, start, currentVisibleLines);
-    setTabs((prev) =>
-      prev.some((item) => item.id === res.tab.id) ? prev : [...prev, res.tab]
-    );
-    setActiveTabId(res.tab.id);
-    setViewport(res.viewport);
+    batch(() => {
+      setTabs((prev) =>
+        prev.some((item) => item.id === res.tab.id) ? prev : [...prev, res.tab]
+      );
+      setActiveTabId(res.tab.id);
+      setViewport(res.viewport);
+    });
     if (line !== undefined) {
       const vp = await api.setCursor(res.tab.id, line, 0, false, start, currentVisibleLines);
       setViewport(vp);
@@ -334,10 +352,12 @@ export default function App() {
 
   const handleNewFile = async () => {
     const res = await api.createUntitledTab(currentVisibleLines, t().untitled);
-    setTabs((prev) => [...prev, res.tab]);
-    setActiveTabId(res.tab.id);
-    setViewport(res.viewport);
-    setFindMode("closed");
+    batch(() => {
+      setTabs((prev) => [...prev, res.tab]);
+      setActiveTabId(res.tab.id);
+      setViewport(res.viewport);
+      setFindMode("closed");
+    });
     requestEditorFocus();
     scheduleHotExitSave();
   };
@@ -539,9 +559,17 @@ export default function App() {
           items: [
             { label: "UTF-8", action: () => handleSaveWithEncoding("UTF-8") },
             { label: "UTF-8 with BOM", action: () => handleSaveWithEncoding("UTF-8 with BOM") },
-            { label: "GB18030 (GBK)", action: () => handleSaveWithEncoding("GB18030") },
             { label: "UTF-16LE", action: () => handleSaveWithEncoding("UTF-16LE") },
             { label: "UTF-16BE", action: () => handleSaveWithEncoding("UTF-16BE") },
+            { label: "GB18030", action: () => handleSaveWithEncoding("GB18030") },
+            { label: "GBK (GB2312)", action: () => handleSaveWithEncoding("GBK") },
+            { label: "Big5", action: () => handleSaveWithEncoding("Big5") },
+            { label: "Shift_JIS", action: () => handleSaveWithEncoding("Shift_JIS") },
+            { label: "EUC-JP", action: () => handleSaveWithEncoding("EUC-JP") },
+            { label: "EUC-KR", action: () => handleSaveWithEncoding("EUC-KR") },
+            { label: "Windows-1252", action: () => handleSaveWithEncoding("Windows-1252") },
+            { label: "ISO-8859-1", action: () => handleSaveWithEncoding("ISO-8859-1") },
+            { label: "Windows-1251", action: () => handleSaveWithEncoding("Windows-1251") },
           ],
         },
         {
@@ -655,6 +683,147 @@ export default function App() {
       items: [
         {
           type: "item",
+          label: sidebarOpen() ? t().cmdHideSidebar : t().cmdShowSidebar,
+          shortcut: "Ctrl+B",
+          action: () => setSidebarOpen((v) => !v),
+        },
+        {
+          type: "item",
+          label: showMinimap() ? t().cmdHideMinimap : t().cmdShowMinimap,
+          action: () => setShowMinimap((v) => !v),
+        },
+        { type: "sep" },
+        {
+          type: "submenu",
+          label: t().viewSyntax,
+          items: [
+            ["plaintext", "Plain Text"],
+            ["rust", "Rust"],
+            ["typescript", "TypeScript"],
+            ["javascript", "JavaScript"],
+            ["python", "Python"],
+            ["json", "JSON"],
+            ["toml", "TOML"],
+            ["yaml", "YAML"],
+            ["markdown", "Markdown"],
+            ["html", "HTML"],
+            ["css", "CSS"],
+            ["go", "Go"],
+            ["c", "C"],
+            ["cpp", "C++"],
+            ["shell", "Shell"],
+          ].map(([langId, langLabel]) => ({
+            label: langLabel,
+            checked: (viewport()?.language ?? "plaintext") === langId,
+            action: () =>
+              runBufferAction((id, s, c) => api.setLanguage(id, langId, s, c)),
+          })),
+        },
+        {
+          type: "submenu",
+          label: t().viewIndentation,
+          items: [
+            {
+              label: t().viewIndentSpaces,
+              checked: useSpaces(),
+              action: () => {
+                const next = !useSpaces();
+                setUseSpaces(next);
+                runBufferAction((id, s, c) =>
+                  api.setIndentation(id, tabSize(), next, s, c)
+                );
+              },
+            },
+            { type: "sep" },
+            ...[2, 4, 8].map((n) => ({
+              label: t().viewTabWidth(n),
+              checked: tabSize() === n,
+              action: () => {
+                setTabSize(n);
+                runBufferAction((id, s, c) =>
+                  api.setIndentation(id, n, useSpaces(), s, c)
+                );
+              },
+            })),
+          ],
+        },
+        {
+          type: "submenu",
+          label: t().viewLineEndings,
+          items: [
+            {
+              label: "Unix (LF)",
+              checked: (viewport()?.line_ending ?? "LF") === "LF",
+              action: () =>
+                runBufferAction((id, s, c) => api.setLineEnding(id, "LF", s, c)),
+            },
+            {
+              label: "Windows (CRLF)",
+              checked: viewport()?.line_ending === "CRLF",
+              action: () =>
+                runBufferAction((id, s, c) => api.setLineEnding(id, "CRLF", s, c)),
+            },
+          ],
+        },
+        { type: "sep" },
+        {
+          type: "item",
+          label: t().cmdToggleWordWrap,
+          shortcut: "Alt+Z",
+          checked: wordWrap(),
+          action: () => setWordWrapMode(!wordWrap()),
+        },
+        {
+          type: "submenu",
+          label: t().viewWrapColumn,
+          items: [
+            {
+              label: t().viewWrapAuto,
+              checked: wrapColumn() === 0,
+              action: () => setWrapColumn(0),
+            },
+            ...[80, 100, 120].map((col) => ({
+              label: t().viewWrapCols(col),
+              checked: wrapColumn() === col,
+              action: () => {
+                setWrapColumn(col);
+                if (!wordWrap()) setWordWrapMode(true);
+              },
+            })),
+          ],
+        },
+        { type: "sep" },
+        {
+          type: "item",
+          label: t().viewSpellCheck,
+          shortcut: "F6",
+          checked: spellCheck(),
+          action: () => setSpellCheck((v) => !v),
+        },
+        {
+          type: "submenu",
+          label: t().viewDictionary,
+          items: [
+            {
+              label: t().dictEnUs,
+              checked: dictionary() === "en_US",
+              action: () => setDictionary("en_US"),
+            },
+            {
+              label: t().dictEnGb,
+              checked: dictionary() === "en_GB",
+              action: () => setDictionary("en_GB"),
+            },
+            {
+              label: t().dictTech,
+              checked: dictionary() === "tech",
+              action: () => setDictionary("tech"),
+            },
+          ],
+        },
+        { type: "sep" },
+        {
+          type: "item",
           label: t().cmdCommandPalette,
           shortcut: "Ctrl+Shift+P",
           action: () => {
@@ -670,19 +839,6 @@ export default function App() {
             setPalettePrefix(":");
             setPaletteOpen(true);
           },
-        },
-        { type: "sep" },
-        {
-          type: "item",
-          label: t().cmdToggleSidebar,
-          shortcut: "Ctrl+B",
-          action: () => setSidebarOpen((v) => !v),
-        },
-        {
-          type: "item",
-          label: t().cmdToggleWordWrap,
-          shortcut: "Alt+Z",
-          action: () => setWordWrapMode(!wordWrap()),
         },
         {
           type: "item",
@@ -728,6 +884,11 @@ export default function App() {
       label: t().cmdToggleWordWrap,
       shortcut: "Alt+Z",
       run: () => setWordWrapMode(!wordWrap()),
+    },
+    {
+      id: "toggle-minimap",
+      label: t().cmdToggleMinimap,
+      run: () => setShowMinimap((v) => !v),
     },
     {
       id: "settings",
@@ -776,7 +937,10 @@ export default function App() {
     <div class="app-shell">
       {/* 36px 一体化无边框顶栏（融入极简菜单栏 + 标签页 + 搜索与设置图标） */}
       <header class="titlebar" data-tauri-drag-region>
-        <div class="titlebar-left">
+        <div
+          class="titlebar-left"
+          style={{ "padding-left": isMac ? "68px" : undefined }}
+        >
           <button
             class="brand-pill"
             title={t().openFolder}
@@ -831,12 +995,11 @@ export default function App() {
         <div class="titlebar-right">
           <button
             class="icon-btn"
-            title={t().commandCenter}
-            aria-label={t().commandCenter}
-            onClick={() => {
-              setPalettePrefix("");
-              setPaletteOpen(true);
-            }}
+            title={`${t().cmdFind} (Ctrl+F)`}
+            aria-label={t().cmdFind}
+            onClick={() =>
+              setFindMode((m) => (m === "closed" ? "find" : "closed"))
+            }
           >
             <Search size={15} />
           </button>
@@ -850,17 +1013,19 @@ export default function App() {
             <Settings size={15} />
           </button>
 
-          <div class="win-controls">
-            <button class="win-btn" title={t().minimize} onClick={() => api.winMinimize()}>
-              <Minus size={14} />
-            </button>
-            <button class="win-btn" title={t().maximize} onClick={() => api.winToggleMaximize()}>
-              <Maximize2 size={12} />
-            </button>
-            <button class="win-btn close" title={t().close} onClick={handleWindowClose}>
-              <X size={14} />
-            </button>
-          </div>
+          <Show when={!isMac}>
+            <div class="win-controls">
+              <button class="win-btn" title={t().minimize} onClick={() => api.winMinimize()}>
+                <Minus size={14} />
+              </button>
+              <button class="win-btn" title={t().maximize} onClick={() => api.winToggleMaximize()}>
+                <Maximize2 size={12} />
+              </button>
+              <button class="win-btn close" title={t().close} onClick={handleWindowClose}>
+                <X size={14} />
+              </button>
+            </div>
+          </Show>
         </div>
       </header>
 
@@ -875,6 +1040,21 @@ export default function App() {
             onModeChange={setSidebarMode}
             onPickFolder={handlePickFolder}
             onOpenFile={handleOpenFile}
+            onFileDeleted={(deletedPath) => {
+              const target = tabs().find((item) => item.path === deletedPath);
+              if (target) handleCloseTab(target.id);
+            }}
+            onFileRenamed={(oldPath, newPath) => {
+              const newTitle = newPath.split(/[\\/]/).pop() ?? newPath;
+              setTabs((prev) =>
+                prev.map((item) =>
+                  item.path === oldPath ? { ...item, path: newPath, title: newTitle } : item
+                )
+              );
+            }}
+            onWorkspaceChanged={() => {
+              refreshWorkspaceIndex(workspaceRoot());
+            }}
           />
         </Show>
 
@@ -884,6 +1064,10 @@ export default function App() {
           findMode={findMode()}
           focusNonce={focusNonce()}
           wordWrap={wordWrap()}
+          wrapColumn={wrapColumn()}
+          spellCheck={spellCheck()}
+          dictionary={dictionary()}
+          showMinimap={showMinimap()}
           fontSize={fontSize()}
           fontFamily={fontFamily()}
           t={t()}

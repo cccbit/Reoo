@@ -1,13 +1,23 @@
 import { For, Show, createSignal, onCleanup, onMount } from "solid-js";
-import { ChevronRight } from "lucide-solid";
+import { Check, ChevronRight } from "lucide-solid";
+
+export type SubMenuItem =
+  | { type: "sep" }
+  | { type?: "item"; label: string; checked?: boolean; action: () => void };
 
 export type MenuEntry =
   | { type: "sep" }
-  | { type: "item"; label: string; shortcut?: string; action: () => void }
+  | {
+      type: "item";
+      label: string;
+      shortcut?: string;
+      checked?: boolean;
+      action: () => void;
+    }
   | {
       type: "submenu";
       label: string;
-      items: { label: string; action: () => void }[];
+      items: SubMenuItem[];
     };
 
 export interface TopMenuGroup {
@@ -24,8 +34,21 @@ export function MenuBar(props: MenuBarProps) {
   const [openId, setOpenId] = createSignal<string | null>(null);
   const [openSubLabel, setOpenSubLabel] = createSignal<string | null>(null);
   const [pos, setPos] = createSignal({ left: 0, top: 36 });
+  let subCloseTimer: number | undefined;
+
+  const cancelSubClose = () => {
+    window.clearTimeout(subCloseTimer);
+  };
+
+  const scheduleSubClose = () => {
+    window.clearTimeout(subCloseTimer);
+    subCloseTimer = window.setTimeout(() => {
+      setOpenSubLabel(null);
+    }, 200);
+  };
 
   const openMenu = (id: string, target: HTMLElement) => {
+    cancelSubClose();
     const rect = target.getBoundingClientRect();
     setPos({ left: rect.left, top: rect.bottom + 3 });
     setOpenId(id);
@@ -33,6 +56,7 @@ export function MenuBar(props: MenuBarProps) {
   };
 
   const closeAll = () => {
+    cancelSubClose();
     setOpenId(null);
     setOpenSubLabel(null);
   };
@@ -44,6 +68,7 @@ export function MenuBar(props: MenuBarProps) {
     window.addEventListener("click", closeAll);
     window.addEventListener("keydown", onKey);
     onCleanup(() => {
+      cancelSubClose();
       window.removeEventListener("click", closeAll);
       window.removeEventListener("keydown", onKey);
     });
@@ -91,28 +116,56 @@ export function MenuBar(props: MenuBarProps) {
                   return (
                     <div
                       class="menu-submenu-wrap"
-                      onMouseEnter={() => setOpenSubLabel(entry.label)}
-                      onMouseLeave={() => setOpenSubLabel(null)}
+                      onMouseEnter={() => {
+                        cancelSubClose();
+                        setOpenSubLabel(entry.label);
+                      }}
+                      onMouseLeave={scheduleSubClose}
                     >
-                      <button type="button" class="menu-item">
-                        <span>{entry.label}</span>
+                      <button
+                        type="button"
+                        class="menu-item"
+                        onClick={() => {
+                          cancelSubClose();
+                          setOpenSubLabel(entry.label);
+                        }}
+                      >
+                        <span class="menu-item-main">
+                          <span class="menu-check-slot" />
+                          <span>{entry.label}</span>
+                        </span>
                         <ChevronRight size={13} style={{ color: "var(--text-muted)" }} />
                       </button>
                       <Show when={openSubLabel() === entry.label}>
-                        <div class="menu-submenu">
+                        <div
+                          class="menu-submenu scroller"
+                          onMouseEnter={cancelSubClose}
+                          onMouseLeave={scheduleSubClose}
+                        >
                           <For each={entry.items}>
-                            {(sub) => (
-                              <button
-                                type="button"
-                                class="menu-item"
-                                onClick={() => {
-                                  closeAll();
-                                  sub.action();
-                                }}
-                              >
-                                <span>{sub.label}</span>
-                              </button>
-                            )}
+                            {(sub) =>
+                              sub.type === "sep" ? (
+                                <div class="menu-sep" />
+                              ) : (
+                                <button
+                                  type="button"
+                                  class="menu-item"
+                                  onClick={() => {
+                                    closeAll();
+                                    sub.action();
+                                  }}
+                                >
+                                  <span class="menu-item-main">
+                                    <span class="menu-check-slot">
+                                      <Show when={sub.checked}>
+                                        <Check size={12} />
+                                      </Show>
+                                    </span>
+                                    <span>{sub.label}</span>
+                                  </span>
+                                </button>
+                              )
+                            }
                           </For>
                         </div>
                       </Show>
@@ -123,13 +176,20 @@ export function MenuBar(props: MenuBarProps) {
                   <button
                     type="button"
                     class="menu-item"
-                    onMouseEnter={() => setOpenSubLabel(null)}
+                    onMouseEnter={scheduleSubClose}
                     onClick={() => {
                       closeAll();
                       entry.action();
                     }}
                   >
-                    <span>{entry.label}</span>
+                    <span class="menu-item-main">
+                      <span class="menu-check-slot">
+                        <Show when={entry.checked}>
+                          <Check size={12} />
+                        </Show>
+                      </span>
+                      <span>{entry.label}</span>
+                    </span>
                     {entry.shortcut && <span class="kbd-hint">{entry.shortcut}</span>}
                   </button>
                 );

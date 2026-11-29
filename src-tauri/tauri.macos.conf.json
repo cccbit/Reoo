@@ -1,0 +1,26 @@
+{
+  "$schema": "https://schema.tauri.app/config/2",
+  "app": {
+    "windows": [
+      {
+        "label": "main",
+        "title": "Reoo",
+        "width": 1280,
+        "height": 820,
+        "minWidth": 860,
+        "minHeight": 540,
+        "decorations": true,
+        "titleBarStyle": "Overlay",
+        "hiddenTitle": true,
+        "trafficLightPosition": {
+          "x": 14,
+          "y": 18
+        },
+        "resizable": true,
+        "center": true,
+        "visible": false,
+        "backgroundColor": "#0e1015"
+      }
+    ]
+  }
+}

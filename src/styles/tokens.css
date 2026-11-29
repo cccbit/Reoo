@@ -20,9 +20,9 @@
   --text-secondary-dark: #98a1b5;
   --text-muted-dark: #636c80;
 
-  --accent-dark: #4f8cff;
-  --accent-soft-dark: rgba(79, 140, 255, 0.18);
-  --selection-bg-dark: rgba(59, 130, 246, 0.30);
+  --accent-dark: #cbd5e1;
+  --accent-soft-dark: rgba(203, 213, 225, 0.16);
+  --selection-bg-dark: rgba(148, 163, 184, 0.28);
 
   --tok-keyword-dark: #c084fc;
   --tok-string-dark: #6ee7b7;
@@ -46,9 +46,9 @@
   --text-secondary-light: #525b70;
   --text-muted-light: #818b9f;
 
-  --accent-light: #2563eb;
-  --accent-soft-light: rgba(37, 99, 235, 0.12);
-  --selection-bg-light: rgba(37, 99, 235, 0.20);
+  --accent-light: #475569;
+  --accent-soft-light: rgba(71, 85, 105, 0.12);
+  --selection-bg-light: rgba(71, 85, 105, 0.20);
 
   --tok-keyword-light: #7c3aed;
   --tok-string-light: #059669;
@@ -167,7 +167,7 @@
   color-scheme: light;
 }
 
-/* 推荐主题色卡预设（默认科技蓝，全平台 WebKit/Chromium 一致渲染） */
+/* 推荐主题色卡预设（默认极简银，全平台 WebKit/Chromium 一致渲染） */
 :root[data-accent="blue"] {
   --accent-dark: #4f8cff;
   --accent-soft-dark: rgba(79, 140, 255, 0.18);

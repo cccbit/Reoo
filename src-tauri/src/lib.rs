@@ -1,6 +1,8 @@
 mod state;
 
-use reoo_core::{MoveDir, SearchMatch, TextBuffer, ViewportSnapshot};
+use reoo_core::{
+    CursorStateSnapshot, LineEnding, MinimapRow, MoveDir, SearchMatch, TextBuffer, ViewportSnapshot,
+};
 use reoo_search::{WorkspaceFileEntry, WorkspaceSearchHit};
 use reoo_workspace::{FileNode, HotExitTab, SessionSnapshot};
 use serde::{Deserialize, Serialize};
@@ -104,7 +106,7 @@ fn init_session_into_state(state: &AppState, viewport_lines: usize) -> InitSessi
     // 始终先恢复用户个性化偏好设置（主题、语言、主题色、启动策略、自动换行、字号、字体）
     let mut theme = "system".to_string();
     let mut locale = "zh".to_string();
-    let mut accent = "blue".to_string();
+    let mut accent = "slate".to_string();
     let mut startup_mode = "new_session".to_string();
     let mut word_wrap = true;
     let mut font_size: u32 = 14;
@@ -527,6 +529,15 @@ fn get_viewport(
 }
 
 #[tauri::command]
+fn buffer_minimap(
+    state: State<'_, AppState>,
+    tab_id: String,
+    max_rows: usize,
+) -> Result<Vec<MinimapRow>, String> {
+    with_buffer(&state, &tab_id, |e| e.buffer.minimap_rows(max_rows))
+}
+
+#[tauri::command]
 fn buffer_insert_text(
     state: State<'_, AppState>,
     tab_id: String,
@@ -595,6 +606,20 @@ fn buffer_set_cursor(
     with_buffer(&state, &tab_id, |e| {
         e.buffer.set_cursor_at_line_col(line, col, extend);
         e.buffer.viewport_slice(start_line, line_count.max(40))
+    })
+}
+
+#[tauri::command]
+fn buffer_set_cursor_fast(
+    state: State<'_, AppState>,
+    tab_id: String,
+    line: usize,
+    col: usize,
+    extend: bool,
+) -> Result<CursorStateSnapshot, String> {
+    with_buffer(&state, &tab_id, |e| {
+        e.buffer.set_cursor_at_line_col(line, col, extend);
+        e.buffer.cursor_snapshot()
     })
 }
 
@@ -669,6 +694,49 @@ fn buffer_format_document(
 ) -> Result<ViewportSnapshot, String> {
     with_buffer(&state, &tab_id, |e| {
         let _ = e.buffer.format_document();
+        e.buffer.viewport_slice(start_line, line_count.max(40))
+    })
+}
+
+#[tauri::command]
+fn buffer_set_language(
+    state: State<'_, AppState>,
+    tab_id: String,
+    language: String,
+    start_line: usize,
+    line_count: usize,
+) -> Result<ViewportSnapshot, String> {
+    with_buffer(&state, &tab_id, |e| {
+        e.buffer.set_language(&language);
+        e.buffer.viewport_slice(start_line, line_count.max(40))
+    })
+}
+
+#[tauri::command]
+fn buffer_set_line_ending(
+    state: State<'_, AppState>,
+    tab_id: String,
+    line_ending: LineEnding,
+    start_line: usize,
+    line_count: usize,
+) -> Result<ViewportSnapshot, String> {
+    with_buffer(&state, &tab_id, |e| {
+        e.buffer.set_line_ending(line_ending);
+        e.buffer.viewport_slice(start_line, line_count.max(40))
+    })
+}
+
+#[tauri::command]
+fn buffer_set_indentation(
+    state: State<'_, AppState>,
+    tab_id: String,
+    tab_size: usize,
+    use_spaces: bool,
+    start_line: usize,
+    line_count: usize,
+) -> Result<ViewportSnapshot, String> {
+    with_buffer(&state, &tab_id, |e| {
+        e.buffer.set_indentation(tab_size, use_spaces);
         e.buffer.viewport_slice(start_line, line_count.max(40))
     })
 }
@@ -932,6 +1000,88 @@ fn open_external_url(url: String) -> Result<(), String> {
 }
 
 #[tauri::command]
+fn fs_reveal_in_explorer(path: String) -> Result<(), String> {
+    let p = Path::new(&path);
+    #[cfg(target_os = "windows")]
+    {
+        if p.is_dir() {
+            std::process::Command::new("explorer")
+                .arg(&path)
+                .spawn()
+                .map_err(|e| e.to_string())?;
+        } else {
+            std::process::Command::new("explorer")
+                .arg(format!("/select,{path}"))
+                .spawn()
+                .map_err(|e| e.to_string())?;
+        }
+    }
+    #[cfg(target_os = "macos")]
+    {
+        if p.is_dir() {
+            std::process::Command::new("open")
+                .arg(&path)
+                .spawn()
+                .map_err(|e| e.to_string())?;
+        } else {
+            std::process::Command::new("open")
+                .args(["-R", &path])
+                .spawn()
+                .map_err(|e| e.to_string())?;
+        }
+    }
+    #[cfg(target_os = "linux")]
+    {
+        let dir = if p.is_dir() {
+            p
+        } else {
+            p.parent().unwrap_or(p)
+        };
+        std::process::Command::new("xdg-open")
+            .arg(dir)
+            .spawn()
+            .map_err(|e| e.to_string())?;
+    }
+    Ok(())
+}
+
+#[tauri::command]
+async fn fs_rename(old_path: String, new_name: String) -> Result<String, String> {
+    tokio::task::spawn_blocking(move || reoo_workspace::rename_entry(Path::new(&old_path), &new_name))
+        .await
+        .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+async fn fs_delete(path: String) -> Result<(), String> {
+    tokio::task::spawn_blocking(move || reoo_workspace::delete_entry(Path::new(&path)))
+        .await
+        .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+async fn fs_paste(src_path: String, dest_dir: String, is_cut: bool) -> Result<String, String> {
+    tokio::task::spawn_blocking(move || {
+        reoo_workspace::paste_entry(Path::new(&src_path), Path::new(&dest_dir), is_cut)
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+async fn fs_create_entry(
+    parent_dir: String,
+    name: String,
+    is_dir: bool,
+) -> Result<String, String> {
+    tokio::task::spawn_blocking(move || {
+        reoo_workspace::create_entry(Path::new(&parent_dir), &name, is_dir)
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
 fn shell_menu_status() -> bool {
     #[cfg(windows)]
     {
@@ -1031,16 +1181,21 @@ pub fn run() {
             save_buffer,
             save_buffer_with_encoding,
             get_viewport,
+            buffer_minimap,
             buffer_insert_text,
             buffer_backspace,
             buffer_delete_forward,
             buffer_move_cursors,
             buffer_set_cursor,
+            buffer_set_cursor_fast,
             buffer_add_cursor,
             buffer_select_word,
             buffer_select_line,
             buffer_replace_line_range,
             buffer_format_document,
+            buffer_set_language,
+            buffer_set_line_ending,
+            buffer_set_indentation,
             buffer_goto_definition,
             buffer_select_all,
             buffer_select_next_occurrence,
@@ -1062,6 +1217,11 @@ pub fn run() {
             clipboard_read_text,
             clipboard_write_text,
             open_external_url,
+            fs_reveal_in_explorer,
+            fs_rename,
+            fs_delete,
+            fs_paste,
+            fs_create_entry,
             shell_menu_status,
             set_shell_context_menu,
         ])

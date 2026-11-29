@@ -1,9 +1,10 @@
-import { For, Show, createEffect, createSignal, onCleanup, onMount } from "solid-js";
-import { ChevronDown, ChevronRight, ChevronUp, Replace, ReplaceAll, X } from "lucide-solid";
+import { For, Show, createEffect, createMemo, createSignal, onCleanup, onMount } from "solid-js";
+import { ChevronDown, ChevronRight, ChevronUp, FileWarning, Replace, ReplaceAll, X } from "lucide-solid";
 import {
   api,
   FONT_FAMILY_CSS,
   FontFamilyId,
+  MinimapRow,
   MoveDir,
   SearchMatch,
   TokenSpan,
@@ -12,9 +13,13 @@ import {
 } from "../api/bridge";
 import { I18nDict } from "../i18n";
 import { ColorDecoration, cssColorToHex, findColorDecorations } from "./colorSwatch";
+import { findLinkSpans, LinkSpan } from "./linkDetector";
+import { DictionaryId, findSpellErrors, SpellErrorSpan } from "./spellCheck";
+import { Minimap } from "./Minimap";
 import {
   hitTestColumn,
   makeCanvasFont,
+  measureLineWidth,
   measurePrefixWidth,
   VisualRow,
   wrapLineIntoVisualRows,
@@ -30,6 +35,10 @@ interface EditorViewportProps {
   findMode: FindMode;
   focusNonce: number;
   wordWrap: boolean;
+  wrapColumn: number;
+  spellCheck: boolean;
+  dictionary: DictionaryId;
+  showMinimap: boolean;
   fontSize: number;
   fontFamily: FontFamilyId;
   t: I18nDict;
@@ -41,7 +50,7 @@ interface EditorViewportProps {
 
 type RenderPiece =
   | { type: "swatch"; color: string; startCol: number; endCol: number }
-  | { type: "text"; text: string; kind: string };
+  | { type: "text"; text: string; kind: string; linkUrl?: string; spellHint?: string };
 
 interface ActiveColorTarget {
   lineIndex: number;
@@ -53,67 +62,86 @@ function buildSliceRenderPieces(
   chars: string[],
   tokens: TokenSpan[],
   colors: ColorDecoration[],
+  links: LinkSpan[],
+  spellErrors: SpellErrorSpan[],
   sliceStart: number,
   sliceEnd: number
 ): RenderPiece[] {
   if (sliceStart >= sliceEnd) return [];
 
-  const baseSpans: { start: number; end: number; kind: string }[] = [];
-  let cursor = sliceStart;
+  const cutSet = new Set<number>([sliceStart, sliceEnd]);
   for (const tok of tokens) {
-    if (tok.end <= sliceStart) continue;
-    if (tok.start >= sliceEnd) break;
-    const s = Math.max(cursor, Math.min(tok.start, sliceEnd));
-    const e = Math.max(s, Math.min(tok.end, sliceEnd));
-    if (s > cursor) baseSpans.push({ start: cursor, end: s, kind: "plain" });
-    if (e > s) baseSpans.push({ start: s, end: e, kind: tok.kind });
-    cursor = e;
+    if (tok.end <= sliceStart || tok.start >= sliceEnd) continue;
+    cutSet.add(Math.max(sliceStart, tok.start));
+    cutSet.add(Math.min(sliceEnd, tok.end));
   }
-  if (cursor < sliceEnd) {
-    baseSpans.push({ start: cursor, end: sliceEnd, kind: "plain" });
+  for (const c of colors) {
+    if (c.startCol >= sliceStart && c.startCol < sliceEnd) {
+      cutSet.add(c.startCol);
+    }
+  }
+  for (const lk of links) {
+    if (lk.endCol <= sliceStart || lk.startCol >= sliceEnd) continue;
+    cutSet.add(Math.max(sliceStart, lk.startCol));
+    cutSet.add(Math.min(sliceEnd, lk.endCol));
+  }
+  for (const sp of spellErrors) {
+    if (sp.endCol <= sliceStart || sp.startCol >= sliceEnd) continue;
+    cutSet.add(Math.max(sliceStart, sp.startCol));
+    cutSet.add(Math.min(sliceEnd, sp.endCol));
   }
 
-  const sliceColors = colors.filter((c) => c.startCol >= sliceStart && c.startCol < sliceEnd);
-  if (sliceColors.length === 0) {
-    return baseSpans.map((sp) => ({
-      type: "text",
-      text: chars.slice(sp.start, sp.end).join(""),
-      kind: sp.kind,
-    }));
+  const cuts = Array.from(cutSet).sort((a, b) => a - b);
+  const swatchMap = new Map<number, ColorDecoration>();
+  for (const c of colors) {
+    if (c.startCol >= sliceStart && c.startCol < sliceEnd) {
+      swatchMap.set(c.startCol, c);
+    }
   }
 
   const pieces: RenderPiece[] = [];
-  let colorIdx = 0;
-
-  for (const sp of baseSpans) {
-    let pos = sp.start;
-    while (colorIdx < sliceColors.length && sliceColors[colorIdx].startCol < sp.end) {
-      const c = sliceColors[colorIdx];
-      if (c.startCol > pos) {
-        pieces.push({
-          type: "text",
-          text: chars.slice(pos, c.startCol).join(""),
-          kind: sp.kind,
-        });
-        pos = c.startCol;
-      }
-      if (c.startCol === pos) {
-        pieces.push({
-          type: "swatch",
-          color: c.cssColor,
-          startCol: c.startCol,
-          endCol: c.endCol,
-        });
-      }
-      colorIdx++;
-    }
-    if (pos < sp.end) {
+  for (let i = 0; i < cuts.length - 1; i++) {
+    const s = cuts[i];
+    const e = cuts[i + 1];
+    const sw = swatchMap.get(s);
+    if (sw) {
       pieces.push({
-        type: "text",
-        text: chars.slice(pos, sp.end).join(""),
-        kind: sp.kind,
+        type: "swatch",
+        color: sw.cssColor,
+        startCol: sw.startCol,
+        endCol: sw.endCol,
       });
     }
+    if (s >= e) continue;
+
+    let kind = "plain";
+    for (const tok of tokens) {
+      if (tok.start <= s && tok.end >= e) {
+        kind = tok.kind;
+        break;
+      }
+    }
+    let linkUrl: string | undefined;
+    for (const lk of links) {
+      if (lk.startCol <= s && lk.endCol >= e) {
+        linkUrl = lk.url;
+        break;
+      }
+    }
+    let spellHint: string | undefined;
+    for (const sp of spellErrors) {
+      if (sp.startCol <= s && sp.endCol >= e) {
+        spellHint = sp.suggestion;
+        break;
+      }
+    }
+    pieces.push({
+      type: "text",
+      text: chars.slice(s, e).join(""),
+      kind,
+      linkUrl,
+      spellHint,
+    });
   }
 
   return pieces;
@@ -139,14 +167,83 @@ export function EditorViewport(props: EditorViewportProps) {
 
   const [colorTarget, setColorTarget] = createSignal<ActiveColorTarget | null>(null);
   const [ctxMenu, setCtxMenu] = createSignal<{ x: number; y: number } | null>(null);
+  const [ctrlHeld, setCtrlHeld] = createSignal(false);
+  const [editorHovered, setEditorHovered] = createSignal(false);
+  const [minimapRows, setMinimapRows] = createSignal<MinimapRow[]>([]);
 
-  const lineHeight = () => Math.max(18, Math.round(props.fontSize * 1.57));
-  const fontFamilyCss = () => FONT_FAMILY_CSS[props.fontFamily] ?? FONT_FAMILY_CSS.default;
-  const canvasFont = () => makeCanvasFont(props.fontSize, fontFamilyCss());
+  // 核心性能优化：通过比较 vp.lines 引用实现文本行与选区/光标的零误判解耦！
+  // - setCursorFast 拖拽仅浅拷贝 curVp（保留同一个 lines 引用），因此 0 个文本 DOM 被重建；
+  // - 切换标签页 / 滚动 / 编辑返回新 ViewportSnapshot 时 lines 引用必变，100% 保证立即刷新绝不空白！
+  const [renderedLines, setRenderedLines] = createSignal<ViewportLine[]>([]);
+  let lastLinesRef: ViewportLine[] | null = null;
+  let lastRenderedTabId: string | null = null;
+
+  createEffect(() => {
+    const vp = props.viewport;
+    const id = props.tabId;
+    if (id !== lastRenderedTabId) {
+      lastRenderedTabId = id;
+      setStartLine(vp?.start_line ?? 0);
+      if (scrollerRef) {
+        scrollerRef.scrollTop = (vp?.start_line ?? 0) * lineHeight();
+        scrollerRef.scrollLeft = 0;
+      }
+    }
+    if (!vp) {
+      if (lastLinesRef !== null) {
+        lastLinesRef = null;
+        setRenderedLines([]);
+      }
+      return;
+    }
+    if (vp.lines !== lastLinesRef) {
+      lastLinesRef = vp.lines;
+      setRenderedLines(vp.lines);
+    }
+  });
+
+  const lineHeight = createMemo(() => Math.max(18, Math.round(props.fontSize * 1.57)));
+  const fontFamilyCss = createMemo(() => FONT_FAMILY_CSS[props.fontFamily] ?? FONT_FAMILY_CSS.default);
+  const canvasFont = createMemo(() => makeCanvasFont(props.fontSize, fontFamilyCss()));
+
+  // 不自动换行模式下，计算当前可见行最大宽度以撑开底部横向滚动条
+  const spacerMinWidth = createMemo(() => {
+    if (props.wordWrap) return "100%";
+    const lines = renderedLines();
+    if (lines.length === 0) return "100%";
+    const font = canvasFont();
+    let maxW = 0;
+    for (const l of lines) {
+      const w = measureLineWidth(l.text, 0, font);
+      if (w > maxW) maxW = w;
+    }
+    return `${Math.ceil(maxW + GUTTER_WIDTH + 96)}px`;
+  });
+
+  let minimapTimer: number | undefined;
+  createEffect(() => {
+    const id = props.tabId;
+    const version = props.viewport?.version;
+    const enabled = props.showMinimap;
+    const isBinary = props.viewport?.is_binary;
+    window.clearTimeout(minimapTimer);
+    if (!id || !enabled || isBinary || version === undefined) {
+      setMinimapRows([]);
+      return;
+    }
+    minimapTimer = window.setTimeout(() => {
+      api
+        .getMinimap(id, 1200)
+        .then(setMinimapRows)
+        .catch(() => {});
+    }, 120);
+  });
+  onCleanup(() => window.clearTimeout(minimapTimer));
 
   let isDragging = false;
   let dragRafId: number | null = null;
-  let lastDragEvent: MouseEvent | null = null;
+  let lastDragPos: { clientX: number; clientY: number } | null = null;
+  let lastDragFrameTime = 0;
 
   const focusEditor = () => {
     requestAnimationFrame(() => imeRef?.focus());
@@ -164,9 +261,17 @@ export function EditorViewport(props: EditorViewportProps) {
   };
 
   const getVisualRows = (line: ViewportLine) => {
-    const colors = findColorDecorations(line.text);
+    // 超长压缩单行（>1500字符）跳过颜色小方块正则扫描，避免拖拽时重复正则开销
+    const colors = line.text.length > 1500 ? [] : findColorDecorations(line.text);
     const swatchCols = colors.map((c) => c.startCol);
-    const maxW = props.wordWrap ? contentWidth() : 0;
+    let maxW = 0;
+    if (props.wordWrap) {
+      maxW = contentWidth();
+      if (props.wrapColumn > 0) {
+        const colW = measurePrefixWidth(" ", 1, [], canvasFont()) * props.wrapColumn;
+        maxW = Math.min(maxW, Math.max(160, colW));
+      }
+    }
     const rows = wrapLineIntoVisualRows(line.text, maxW, swatchCols, canvasFont());
     return { colors, swatchCols, rows };
   };
@@ -177,7 +282,23 @@ export function EditorViewport(props: EditorViewportProps) {
     const relX = clientX - scrollerRect.left + scrollerRef.scrollLeft - GUTTER_WIDTH;
     const lh = lineHeight();
 
-    // 优先通过实际渲染的行组 DOM 精确命中（完美支持自动换行后的多视觉子行）
+    // 不自动换行模式 O(1) 零 Reflow 快路径（绝不遍历 DOM 也不触发 getBoundingClientRect）
+    if (!props.wordWrap) {
+      const relY = clientY - scrollerRect.top + scrollerRef.scrollTop;
+      const lineIdx = Math.max(
+        0,
+        Math.min(props.viewport.total_lines - 1, Math.floor(relY / lh))
+      );
+      const lineObj = renderedLines().find((l) => l.line_index === lineIdx);
+      const swatchCols =
+        lineObj && lineObj.text.length <= 1500
+          ? findColorDecorations(lineObj.text).map((c) => c.startCol)
+          : [];
+      const col = lineObj ? hitTestColumn(lineObj.text, relX, swatchCols, canvasFont()) : 0;
+      return { lineIdx, col };
+    }
+
+    // 自动换行模式：通过实际渲染的行组 DOM 精确命中多视觉子行
     if (viewportLayerRef) {
       const groups = viewportLayerRef.querySelectorAll<HTMLElement>(".editor-line-group");
       let chosen: HTMLElement | null = null;
@@ -195,7 +316,7 @@ export function EditorViewport(props: EditorViewportProps) {
       }
       if (chosen) {
         const lineIdx = Number(chosen.dataset.line ?? 0);
-        const lineObj = props.viewport.lines.find((l) => l.line_index === lineIdx);
+        const lineObj = renderedLines().find((l) => l.line_index === lineIdx);
         if (lineObj) {
           const r = chosen.getBoundingClientRect();
           const { swatchCols, rows } = getVisualRows(lineObj);
@@ -215,15 +336,7 @@ export function EditorViewport(props: EditorViewportProps) {
       }
     }
 
-    const relY = clientY - scrollerRect.top + scrollerRef.scrollTop;
-    const lineIdx = Math.max(
-      0,
-      Math.min(props.viewport.total_lines - 1, Math.floor(relY / lh))
-    );
-    const lineObj = props.viewport.lines.find((l) => l.line_index === lineIdx);
-    const swatchCols = lineObj ? findColorDecorations(lineObj.text).map((c) => c.startCol) : [];
-    const col = lineObj ? hitTestColumn(lineObj.text, relX, swatchCols, canvasFont()) : 0;
-    return { lineIdx, col };
+    return { lineIdx: 0, col: 0 };
   };
 
   const syncScrollAndFetch = async (targetScrollTop: number) => {
@@ -244,52 +357,206 @@ export function EditorViewport(props: EditorViewportProps) {
     const ro = new ResizeObserver(recalcLayout);
     if (scrollerRef) ro.observe(scrollerRef);
 
-    const onWindowMouseMove = (e: MouseEvent) => {
-      if (!isDragging || !props.tabId || !scrollerRef) return;
-      lastDragEvent = e;
-      if (dragRafId !== null) return;
-      dragRafId = requestAnimationFrame(async () => {
-        dragRafId = null;
-        if (!isDragging || !lastDragEvent || !props.tabId || !scrollerRef) return;
-        const ev = lastDragEvent;
-        const rect = scrollerRef.getBoundingClientRect();
-        const lh = lineHeight();
-        if (ev.clientY < rect.top + 18) {
-          scrollerRef.scrollTop = Math.max(0, scrollerRef.scrollTop - lh * 2);
-        } else if (ev.clientY > rect.bottom - 18) {
-          scrollerRef.scrollTop += lh * 2;
-        }
-        const nextStart = Math.max(0, Math.floor(scrollerRef.scrollTop / lh) - 4);
-        if (nextStart !== startLine()) {
-          setStartLine(nextStart);
-          props.onScrollLineChange(nextStart, visibleLines());
-        }
-        const { lineIdx, col } = clientPosToLineCol(ev.clientX, ev.clientY);
-        const vp = await api.setCursor(props.tabId, lineIdx, col, true, nextStart, visibleLines());
-        props.onViewportUpdate(vp);
-      });
+    let dragInFlight = false;
+    let pendingViewportFetch = false;
+    let lastDragLine = -1;
+    let lastDragCol = -1;
+
+    const EDGE_Y = 24;
+    const EDGE_X = 28;
+
+    const calcEdgeSpeed = (overshoot: number, baseSpeed: number, maxSpeed: number) => {
+      const t = Math.min(1, Math.max(0, overshoot) / 180);
+      return baseSpeed + (maxSpeed - baseSpeed) * t * t;
     };
 
-    const onWindowMouseUp = () => {
+    const stopDragSelection = () => {
       isDragging = false;
-      lastDragEvent = null;
+      pendingViewportFetch = false;
+      lastDragPos = null;
+      lastDragLine = -1;
+      lastDragCol = -1;
+      lastDragFrameTime = 0;
       if (dragRafId !== null) {
         cancelAnimationFrame(dragRafId);
         dragRafId = null;
       }
     };
 
+    const dragTick = (now: number) => {
+      dragRafId = null;
+      if (!isDragging || !lastDragPos || !props.tabId || !scrollerRef || !props.viewport) {
+        lastDragFrameTime = 0;
+        return;
+      }
+
+      const dt =
+        lastDragFrameTime > 0
+          ? Math.min(0.05, Math.max(0.004, (now - lastDragFrameTime) / 1000))
+          : 1 / 60;
+      lastDragFrameTime = now;
+
+      const { clientX, clientY } = lastDragPos;
+      const rect = scrollerRef.getBoundingClientRect();
+      const lh = lineHeight();
+      const maxScrollTop = Math.max(0, scrollerRef.scrollHeight - scrollerRef.clientHeight);
+      const maxScrollLeft = Math.max(0, scrollerRef.scrollWidth - scrollerRef.clientWidth);
+
+      let scrolledVert = false;
+      let canAutoScroll = false;
+
+      // 垂直方向边缘持续自动滚动（鼠标悬停在上下边缘或视口外即可持续平滑滑动）
+      const topTrigger = rect.top + EDGE_Y;
+      const bottomTrigger = rect.bottom - EDGE_Y;
+      if (clientY < topTrigger && scrollerRef.scrollTop > 0) {
+        const speed = calcEdgeSpeed(topTrigger - clientY, 240, 2600);
+        const step = Math.max(1, Math.round(speed * dt));
+        scrollerRef.scrollTop = Math.max(0, scrollerRef.scrollTop - step);
+        scrolledVert = true;
+        if (scrollerRef.scrollTop > 0) canAutoScroll = true;
+      } else if (clientY > bottomTrigger && scrollerRef.scrollTop < maxScrollTop) {
+        const speed = calcEdgeSpeed(clientY - bottomTrigger, 240, 2600);
+        const step = Math.max(1, Math.round(speed * dt));
+        scrollerRef.scrollTop = Math.min(maxScrollTop, scrollerRef.scrollTop + step);
+        scrolledVert = true;
+        if (scrollerRef.scrollTop < maxScrollTop) canAutoScroll = true;
+      }
+
+      // 水平方向边缘持续自动滚动（非自动换行模式下支持左右持续滑动）
+      if (!props.wordWrap && maxScrollLeft > 0) {
+        const leftTrigger = rect.left + GUTTER_WIDTH + EDGE_X;
+        const rightTrigger = rect.right - EDGE_X;
+        if (clientX < leftTrigger && scrollerRef.scrollLeft > 0) {
+          const speed = calcEdgeSpeed(leftTrigger - clientX, 300, 2600);
+          const step = Math.max(1, Math.round(speed * dt));
+          scrollerRef.scrollLeft = Math.max(0, scrollerRef.scrollLeft - step);
+          if (scrollerRef.scrollLeft > 0) canAutoScroll = true;
+        } else if (clientX > rightTrigger && scrollerRef.scrollLeft < maxScrollLeft) {
+          const speed = calcEdgeSpeed(clientX - rightTrigger, 300, 2600);
+          const step = Math.max(1, Math.round(speed * dt));
+          scrollerRef.scrollLeft = Math.min(maxScrollLeft, scrollerRef.scrollLeft + step);
+          if (scrollerRef.scrollLeft < maxScrollLeft) canAutoScroll = true;
+        }
+      }
+
+      const nextStart = Math.max(0, Math.floor(scrollerRef.scrollTop / lh) - 4);
+      if (scrolledVert && nextStart !== startLine()) {
+        setStartLine(nextStart);
+        props.onScrollLineChange(nextStart, visibleLines());
+        pendingViewportFetch = true;
+      }
+
+      // 鼠标拖出视口上下边界时，将命中点夹在视口边缘以确保列号计算准确，到顶/到底时精确落到首尾
+      let lineIdx: number;
+      let col: number;
+      if (clientY < rect.top && scrollerRef.scrollTop <= 0) {
+        lineIdx = 0;
+        col = 0;
+      } else if (clientY > rect.bottom && scrollerRef.scrollTop >= maxScrollTop - 1) {
+        lineIdx = Math.max(0, props.viewport.total_lines - 1);
+        const lastLine = renderedLines().find((l) => l.line_index === lineIdx);
+        col = lastLine ? Array.from(lastLine.text).length : 0;
+      } else {
+        const clampedY = Math.max(rect.top + 2, Math.min(rect.bottom - 2, clientY));
+        const pos = clientPosToLineCol(clientX, clampedY);
+        lineIdx = pos.lineIdx;
+        col = pos.col;
+      }
+
+      const needsCursorSync = pendingViewportFetch || lineIdx !== lastDragLine || col !== lastDragCol;
+      let skippedBecauseInFlight = false;
+
+      if (needsCursorSync) {
+        if (dragInFlight) {
+          skippedBecauseInFlight = true;
+        } else {
+          const shouldFetchViewport = pendingViewportFetch;
+          pendingViewportFetch = false;
+          lastDragLine = lineIdx;
+          lastDragCol = col;
+          dragInFlight = true;
+          const activeTabId = props.tabId;
+          const curStart = startLine();
+          const curVisible = visibleLines();
+          (async () => {
+            try {
+              if (shouldFetchViewport) {
+                const vp = await api.setCursor(activeTabId, lineIdx, col, true, curStart, curVisible);
+                props.onViewportUpdate(vp);
+              } else {
+                // 极速轻量通道：仅传回 ~120 字节光标与选区坐标，零文本拷贝、零词法分词！
+                const cs = await api.setCursorFast(activeTabId, lineIdx, col, true);
+                const curVp = props.viewport;
+                if (curVp && props.tabId === activeTabId) {
+                  props.onViewportUpdate({
+                    ...curVp,
+                    cursors: cs.cursors,
+                    selections: cs.selections,
+                    primary_line: cs.primary_line,
+                    primary_col: cs.primary_col,
+                    cursor_count: cs.cursor_count,
+                  });
+                }
+              }
+            } finally {
+              dragInFlight = false;
+            }
+          })();
+        }
+      }
+
+      // 只要仍处于边缘可滚动区，或有挂起未同步的光标更新，就持续调度下一帧
+      if (isDragging && (canAutoScroll || skippedBecauseInFlight)) {
+        dragRafId = requestAnimationFrame(dragTick);
+      } else {
+        lastDragFrameTime = 0;
+      }
+    };
+
+    const scheduleDragFrame = () => {
+      if (dragRafId === null) {
+        dragRafId = requestAnimationFrame(dragTick);
+      }
+    };
+
+    const onWindowMouseMove = (e: MouseEvent) => {
+      if (!isDragging || !props.tabId || !scrollerRef) return;
+      lastDragPos = { clientX: e.clientX, clientY: e.clientY };
+      scheduleDragFrame();
+    };
+
+    const onWindowMouseUp = () => {
+      stopDragSelection();
+    };
+
     const closeCtx = () => setCtxMenu(null);
+    const onWinKeyDown = (e: KeyboardEvent) => {
+      if (e.key === "Control" || e.key === "Meta") setCtrlHeld(true);
+    };
+    const onWinKeyUp = (e: KeyboardEvent) => {
+      if (e.key === "Control" || e.key === "Meta") setCtrlHeld(false);
+    };
+    const onWinBlur = () => {
+      setCtrlHeld(false);
+      stopDragSelection();
+    };
 
     window.addEventListener("mousemove", onWindowMouseMove);
     window.addEventListener("mouseup", onWindowMouseUp);
     window.addEventListener("click", closeCtx);
+    window.addEventListener("keydown", onWinKeyDown);
+    window.addEventListener("keyup", onWinKeyUp);
+    window.addEventListener("blur", onWinBlur);
 
     onCleanup(() => {
+      stopDragSelection();
       ro.disconnect();
       window.removeEventListener("mousemove", onWindowMouseMove);
       window.removeEventListener("mouseup", onWindowMouseUp);
       window.removeEventListener("click", closeCtx);
+      window.removeEventListener("keydown", onWinKeyDown);
+      window.removeEventListener("keyup", onWinKeyUp);
+      window.removeEventListener("blur", onWinBlur);
     });
   });
 
@@ -416,6 +683,7 @@ export function EditorViewport(props: EditorViewportProps) {
       await applyAndSync((id, s, c) => api.selectLine(id, lineIdx, s, c));
     } else {
       isDragging = true;
+      lastDragPos = { clientX: e.clientX, clientY: e.clientY };
       await applyAndSync((id, s, c) => api.setCursor(id, lineIdx, col, e.shiftKey, s, c));
     }
     imeRef?.focus();
@@ -828,7 +1096,7 @@ export function EditorViewport(props: EditorViewportProps) {
 
   return (
     <div
-      class="editor-stage"
+      class={`editor-stage${ctrlHeld() ? " ctrl-held" : ""}`}
       style={{
         "--editor-font-size": `${props.fontSize}px`,
         "--editor-line-height": `${lineHeight()}px`,
@@ -1037,151 +1305,227 @@ export function EditorViewport(props: EditorViewportProps) {
         onCompositionEnd={handleCompositionEnd}
       />
 
-      <div
-        ref={scrollerRef}
-        class="editor-scroller scroller"
-        style={{ "overflow-x": props.wordWrap ? "hidden" : "auto" }}
-        onScroll={handleScroll}
-        onMouseDown={handleMouseDown}
-      >
-        <Show when={props.viewport}>
-          {(vp) => (
-            <div
-              class="editor-spacer"
-              style={{
-                height: `${Math.max(vp().total_lines * lineHeight() + 260, 600)}px`,
-              }}
-            >
-              <div
-                ref={viewportLayerRef}
-                class="editor-viewport-layer"
-                style={{ transform: `translateY(${vp().start_line * lineHeight()}px)` }}
-              >
-                <For each={vp().lines}>
-                  {(line) => {
-                    const isCurrent = () => line.line_index === vp().primary_line;
-                    const layout = () => getVisualRows(line);
-                    const lineChars = () => Array.from(line.text);
-
-                    return (
-                      <div
-                        class={`editor-line-group${isCurrent() ? " current" : ""}`}
-                        data-line={line.line_index}
-                      >
-                        <For each={layout().rows}>
-                          {(row) => {
-                            const subText = () =>
-                              lineChars().slice(row.startCol, row.endCol).join("");
-                            const subSwatches = () =>
-                              layout()
-                                .swatchCols.filter((c) => c >= row.startCol && c < row.endCol)
-                                .map((c) => c - row.startCol);
-                            const pieces = () =>
-                              buildSliceRenderPieces(
-                                lineChars(),
-                                line.tokens,
-                                layout().colors,
-                                row.startCol,
-                                row.endCol
-                              );
-                            const sels = () =>
-                              getSubRowSelections(
-                                line.line_index,
-                                row,
-                                layout().rows.length,
-                                subText(),
-                                subSwatches()
-                              );
-                            const findHits = () =>
-                              getSubRowFindHighlights(
-                                line.line_index,
-                                row,
-                                subText(),
-                                subSwatches()
-                              );
-                            const cursors = () =>
-                              getSubRowCursors(
-                                line.line_index,
-                                row,
-                                layout().rows.length,
-                                subText(),
-                                subSwatches()
-                              );
-
-                            return (
-                              <div class="editor-line" data-row={row.rowIndex}>
-                                <div class="line-gutter">
-                                  {row.rowIndex === 0 ? line.line_index + 1 : ""}
-                                </div>
-                                <div class="line-content">
-                                  <For each={sels()}>
-                                    {(sel) => (
-                                      <div
-                                        class={`selection-overlay${sel.singleLine ? " single-line" : ""}`}
-                                        style={{ left: `${sel.left}px`, width: `${sel.width}px` }}
-                                      />
-                                    )}
-                                  </For>
-
-                                  <For each={findHits()}>
-                                    {(hit) => (
-                                      <div
-                                        class={`find-match-overlay${hit.active ? " active" : ""}`}
-                                        style={{ left: `${hit.left}px`, width: `${hit.width}px` }}
-                                      />
-                                    )}
-                                  </For>
-
-                                  <For each={pieces()}>
-                                    {(piece) =>
-                                      piece.type === "swatch" ? (
-                                        <span class="color-swatch-slot">
-                                          <span
-                                            class="color-swatch"
-                                            title={props.t.pickColor}
-                                            style={{ "background-color": piece.color }}
-                                            onMouseDown={(e) => e.stopPropagation()}
-                                            onClick={(e) =>
-                                              openColorPicker(
-                                                e,
-                                                line.line_index,
-                                                piece.startCol,
-                                                piece.endCol,
-                                                piece.color
-                                              )
-                                            }
-                                          />
-                                        </span>
-                                      ) : piece.kind === "plain" ? (
-                                        <>{piece.text}</>
-                                      ) : (
-                                        <span class={`tok-${piece.kind}`}>{piece.text}</span>
-                                      )
-                                    }
-                                  </For>
-
-                                  <For each={cursors()}>
-                                    {(cur) => (
-                                      <div
-                                        class={`cursor-caret${cur.isPrimary ? "" : " secondary"}`}
-                                        style={{ left: `${cur.left}px` }}
-                                      />
-                                    )}
-                                  </For>
-                                </div>
-                              </div>
-                            );
-                          }}
-                        </For>
-                      </div>
-                    );
-                  }}
-                </For>
-              </div>
+      <Show
+        when={!props.viewport?.is_binary}
+        fallback={
+          <div class="binary-placeholder">
+            <div class="binary-placeholder-icon">
+              <FileWarning size={22} />
             </div>
-          )}
-        </Show>
-      </div>
+            <div>{props.t.binaryFileNotice}</div>
+          </div>
+        }
+      >
+        <div
+          class="editor-body-row"
+          onMouseEnter={() => setEditorHovered(true)}
+          onMouseLeave={() => setEditorHovered(false)}
+        >
+          <div
+            ref={scrollerRef}
+            class="editor-scroller"
+            style={{ "overflow-x": props.wordWrap ? "hidden" : "auto" }}
+            onScroll={handleScroll}
+            onMouseDown={handleMouseDown}
+          >
+          <Show when={props.viewport}>
+            {(vp) => (
+              <div
+                class="editor-spacer"
+                style={{
+                  height: `${Math.max(vp().total_lines * lineHeight() + 260, 600)}px`,
+                  width: props.wordWrap ? "100%" : spacerMinWidth(),
+                }}
+              >
+                <div
+                  ref={viewportLayerRef}
+                  class="editor-viewport-layer"
+                  style={{
+                    transform: `translateY(${vp().start_line * lineHeight()}px)`,
+                    width: props.wordWrap ? "100%" : spacerMinWidth(),
+                  }}
+                >
+                  <For each={renderedLines()}>
+                    {(line) => {
+                      const isCurrent = createMemo(() => line.line_index === props.viewport?.primary_line);
+                      // 记忆化每行排版、字符数组与链接，杜绝多视觉子行重复 O(N²) 重算
+                      const layout = createMemo(() => getVisualRows(line));
+                      const links = createMemo(() =>
+                        line.text.length > 8000 ? [] : findLinkSpans(line.text)
+                      );
+                      const spellErrors = createMemo(() =>
+                        props.spellCheck ? findSpellErrors(line.text, props.dictionary) : []
+                      );
+                      const lineChars = createMemo(() => Array.from(line.text));
+
+                      return (
+                        <div
+                          class={`editor-line-group${isCurrent() ? " current" : ""}`}
+                          data-line={line.line_index}
+                        >
+                          <For each={layout().rows}>
+                            {(row) => {
+                              const subText = createMemo(() =>
+                                lineChars().slice(row.startCol, row.endCol).join("")
+                              );
+                              const subSwatches = createMemo(() =>
+                                layout()
+                                  .swatchCols.filter((c) => c >= row.startCol && c < row.endCol)
+                                  .map((c) => c - row.startCol)
+                              );
+                              const pieces = createMemo(() =>
+                                buildSliceRenderPieces(
+                                  lineChars(),
+                                  line.tokens,
+                                  layout().colors,
+                                  links(),
+                                  spellErrors(),
+                                  row.startCol,
+                                  row.endCol
+                                )
+                              );
+                              const sels = createMemo(() =>
+                                getSubRowSelections(
+                                  line.line_index,
+                                  row,
+                                  layout().rows.length,
+                                  subText(),
+                                  subSwatches()
+                                )
+                              );
+                              const findHits = createMemo(() =>
+                                getSubRowFindHighlights(
+                                  line.line_index,
+                                  row,
+                                  subText(),
+                                  subSwatches()
+                                )
+                              );
+                              const cursors = createMemo(() =>
+                                getSubRowCursors(
+                                  line.line_index,
+                                  row,
+                                  layout().rows.length,
+                                  subText(),
+                                  subSwatches()
+                                )
+                              );
+
+                              return (
+                                <div class="editor-line" data-row={row.rowIndex}>
+                                  <div class="line-gutter">
+                                    {row.rowIndex === 0 ? line.line_index + 1 : ""}
+                                  </div>
+                                  <div class="line-content">
+                                    <For each={sels()}>
+                                      {(sel) => (
+                                        <div
+                                          class={`selection-overlay${sel.singleLine ? " single-line" : ""}`}
+                                          style={{ left: `${sel.left}px`, width: `${sel.width}px` }}
+                                        />
+                                      )}
+                                    </For>
+
+                                    <For each={findHits()}>
+                                      {(hit) => (
+                                        <div
+                                          class={`find-match-overlay${hit.active ? " active" : ""}`}
+                                          style={{ left: `${hit.left}px`, width: `${hit.width}px` }}
+                                        />
+                                      )}
+                                    </For>
+
+                                    <For each={pieces()}>
+                                      {(piece) =>
+                                        piece.type === "swatch" ? (
+                                          <span class="color-swatch-slot">
+                                            <span
+                                              class="color-swatch"
+                                              title={props.t.pickColor}
+                                              style={{ "background-color": piece.color }}
+                                              onMouseDown={(e) => e.stopPropagation()}
+                                              onClick={(e) =>
+                                                openColorPicker(
+                                                  e,
+                                                  line.line_index,
+                                                  piece.startCol,
+                                                  piece.endCol,
+                                                  piece.color
+                                                )
+                                              }
+                                            />
+                                          </span>
+                                        ) : piece.linkUrl ? (
+                                          <span
+                                            class={`${piece.kind === "plain" ? "" : `tok-${piece.kind} `}editor-link`}
+                                            title={`${piece.linkUrl}\n${props.t.openLinkHint}`}
+                                            onMouseDown={(e) => {
+                                              if (e.ctrlKey || e.metaKey) {
+                                                e.stopPropagation();
+                                                e.preventDefault();
+                                                api.openExternalUrl(piece.linkUrl!).catch(() => {});
+                                              }
+                                            }}
+                                          >
+                                            {piece.text}
+                                          </span>
+                                        ) : piece.spellHint ? (
+                                          <span
+                                            class={`${piece.kind === "plain" ? "" : `tok-${piece.kind} `}spell-error`}
+                                            title={props.t.spellSuggestion(piece.spellHint)}
+                                          >
+                                            {piece.text}
+                                          </span>
+                                        ) : piece.kind === "plain" ? (
+                                          <>{piece.text}</>
+                                        ) : (
+                                          <span class={`tok-${piece.kind}`}>{piece.text}</span>
+                                        )
+                                      }
+                                    </For>
+
+                                    <For each={cursors()}>
+                                      {(cur) => (
+                                        <div
+                                          class={`cursor-caret${cur.isPrimary ? "" : " secondary"}`}
+                                          style={{ left: `${cur.left}px` }}
+                                        />
+                                      )}
+                                    </For>
+                                  </div>
+                                </div>
+                              );
+                            }}
+                          </For>
+                        </div>
+                      );
+                    }}
+                  </For>
+                </div>
+              </div>
+            )}
+          </Show>
+          </div>
+
+          <Show when={props.viewport}>
+            {(vp) => (
+              <Minimap
+                showMinimap={props.showMinimap}
+                editorHovered={editorHovered()}
+                rows={minimapRows()}
+                totalLines={vp().total_lines}
+                startLine={startLine()}
+                visibleLines={visibleLines()}
+                primaryLine={vp().primary_line}
+                findMatches={props.findMode !== "closed" ? findMatches() : []}
+                onSeekLine={(targetLine) => {
+                  syncScrollAndFetch(Math.max(0, targetLine * lineHeight()));
+                }}
+              />
+            )}
+          </Show>
+        </div>
+      </Show>
     </div>
   );
 }

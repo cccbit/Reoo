@@ -59,6 +59,15 @@ pub struct SelectionRangeView {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct CursorStateSnapshot {
+    pub cursors: Vec<CursorView>,
+    pub selections: Vec<SelectionRangeView>,
+    pub primary_line: usize,
+    pub primary_col: usize,
+    pub cursor_count: usize,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ViewportLine {
     pub line_index: usize,
     pub text: String,
@@ -81,6 +90,7 @@ pub struct ViewportSnapshot {
     pub line_ending: LineEnding,
     pub language: String,
     pub large_file_mode: bool,
+    pub is_binary: bool,
     pub version: u64,
 }
 
@@ -94,6 +104,14 @@ pub struct SearchMatch {
     pub line_text: String,
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct MinimapRow {
+    pub indent: u16,
+    pub len: u16,
+    /// 0: 普通文本, 1: 注释, 2: 关键字/结构, 3: 字符串
+    pub tone: u8,
+}
+
 pub struct TextBuffer {
     pub rope: Rope,
     pub path: Option<PathBuf>,
@@ -103,7 +121,10 @@ pub struct TextBuffer {
     pub history: UndoHistory,
     pub dirty: bool,
     pub large_file_mode: bool,
+    pub is_binary: bool,
     pub language: String,
+    pub tab_size: usize,
+    pub use_spaces: bool,
     pub version: u64,
 }
 
@@ -124,7 +145,10 @@ impl TextBuffer {
             history: UndoHistory::new(500),
             dirty: false,
             large_file_mode: false,
+            is_binary: false,
             language: language.unwrap_or("plaintext").to_string(),
+            tab_size: 4,
+            use_spaces: true,
             version: 1,
         }
     }
@@ -139,6 +163,23 @@ impl TextBuffer {
         } else {
             // 使用 memmap2 零拷贝映射读取，大幅提升大文件冷启动速度
             let mmap = unsafe { Mmap::map(&file)? };
+            if is_binary_or_unsupported(&mmap) {
+                return Ok(Self {
+                    rope: Rope::new(),
+                    path: Some(path.to_path_buf()),
+                    encoding: "BINARY".to_string(),
+                    line_ending: LineEnding::Lf,
+                    selections: SelectionSet::single(0),
+                    history: UndoHistory::new(10),
+                    dirty: false,
+                    large_file_mode: false,
+                    is_binary: true,
+                    language: "plaintext".to_string(),
+                    tab_size: 4,
+                    use_spaces: true,
+                    version: 1,
+                });
+            }
             mmap.to_vec()
         };
 
@@ -165,9 +206,31 @@ impl TextBuffer {
             history: UndoHistory::new(if large_file_mode { 100 } else { 500 }),
             dirty: false,
             large_file_mode,
+            is_binary: false,
             language,
+            tab_size: 4,
+            use_spaces: true,
             version: 1,
         })
+    }
+
+    pub fn set_language(&mut self, lang: &str) {
+        self.language = lang.to_string();
+        self.version += 1;
+    }
+
+    pub fn set_line_ending(&mut self, ending: LineEnding) {
+        if self.line_ending != ending {
+            self.line_ending = ending;
+            self.dirty = true;
+            self.version += 1;
+        }
+    }
+
+    pub fn set_indentation(&mut self, tab_size: usize, use_spaces: bool) {
+        self.tab_size = tab_size.clamp(1, 8);
+        self.use_spaces = use_spaces;
+        self.version += 1;
     }
 
     pub fn save(&mut self, target_path: Option<&Path>) -> Result<PathBuf, BufferError> {
@@ -731,8 +794,13 @@ impl TextBuffer {
     }
 
     pub fn indent_lines(&mut self, outdent: bool) {
+        let indent_str = if self.use_spaces {
+            " ".repeat(self.tab_size)
+        } else {
+            "\t".to_string()
+        };
         if !outdent && self.selections.ranges.iter().all(|s| s.is_empty()) {
-            self.insert_text("    ");
+            self.insert_text(&indent_str);
             return;
         }
         let primary = self.selections.primary();
@@ -748,7 +816,11 @@ impl TextBuffer {
                 let remove_count = if line_str.starts_with('\t') {
                     1
                 } else {
-                    line_str.chars().take(4).take_while(|c| *c == ' ').count()
+                    line_str
+                        .chars()
+                        .take(self.tab_size)
+                        .take_while(|c| *c == ' ')
+                        .count()
                 };
                 if remove_count > 0 {
                     let deleted = self.rope.slice(line_start..line_start + remove_count).to_string();
@@ -761,11 +833,11 @@ impl TextBuffer {
                     });
                 }
             } else {
-                self.rope.insert(line_start, "    ");
+                self.rope.insert(line_start, &indent_str);
                 ops.push(EditOp {
                     start: line_start,
                     end: line_start,
-                    inserted: "    ".to_string(),
+                    inserted: indent_str.clone(),
                     deleted: String::new(),
                 });
             }
@@ -958,16 +1030,20 @@ impl TextBuffer {
         Ok(count)
     }
 
-    /// 仅切片提取当前可见视口行与高亮 Token（保证百万行大文件 O(1) 渲染开销）
+    /// 仅切片提取当前可见视口行、高亮 Token 与缩进参考线（保证百万行大文件 O(1) 渲染开销）
     pub fn viewport_slice(&self, start_line: usize, line_count: usize) -> ViewportSnapshot {
         let total_lines = self.line_count();
         let clamped_start = start_line.min(total_lines.saturating_sub(1));
         let end_line = (clamped_start + line_count).min(total_lines);
 
+        let primary = self.selections.primary();
+        let (primary_line, primary_col) = self.char_to_line_col(primary.head);
+
         let mut lines = Vec::with_capacity(end_line.saturating_sub(clamped_start));
         for idx in clamped_start..end_line {
             let text = self.line_text_without_newline(idx);
-            let tokens = if self.large_file_mode && text.len() > 2000 {
+            // 与 VS Code maxTokenizationLineLength 一致：超长压缩单行（>1500字节）跳过细碎分词，防止单行生成数千 DOM span 卡死渲染
+            let tokens = if self.is_binary || text.len() > 1500 {
                 Vec::new()
             } else {
                 tokenize_line(&text, &self.language)
@@ -1002,9 +1078,6 @@ impl TextBuffer {
             }
         }
 
-        let primary = self.selections.primary();
-        let (primary_line, primary_col) = self.char_to_line_col(primary.head);
-
         ViewportSnapshot {
             total_lines,
             total_chars: self.rope.len_chars(),
@@ -1020,8 +1093,94 @@ impl TextBuffer {
             line_ending: self.line_ending,
             language: self.language.clone(),
             large_file_mode: self.large_file_mode,
+            is_binary: self.is_binary,
             version: self.version,
         }
+    }
+
+    /// 极速轻量光标与选区快照（零文本拷贝、零词法分词，仅 ~120 字节，专为高频鼠标拖拽选择设计）
+    pub fn cursor_snapshot(&self) -> CursorStateSnapshot {
+        let mut cursors = Vec::with_capacity(self.selections.ranges.len());
+        let mut selections = Vec::new();
+
+        for (i, sel) in self.selections.ranges.iter().enumerate() {
+            let (head_line, head_col) = self.char_to_line_col(sel.head);
+            cursors.push(CursorView {
+                line: head_line,
+                col: head_col,
+                is_primary: i == self.selections.primary_index,
+            });
+            if !sel.is_empty() {
+                let (s_line, s_col) = self.char_to_line_col(sel.start());
+                let (e_line, e_col) = self.char_to_line_col(sel.end());
+                selections.push(SelectionRangeView {
+                    start_line: s_line,
+                    start_col: s_col,
+                    end_line: e_line,
+                    end_col: e_col,
+                });
+            }
+        }
+
+        let primary = self.selections.primary();
+        let (primary_line, primary_col) = self.char_to_line_col(primary.head);
+
+        CursorStateSnapshot {
+            cursors,
+            selections,
+            primary_line,
+            primary_col,
+            cursor_count: self.selections.ranges.len(),
+        }
+    }
+
+    /// 极速采样生成代码缩略图轮廓数据（最多采样 1600 行，传输极小）
+    pub fn minimap_rows(&self, max_rows: usize) -> Vec<MinimapRow> {
+        if self.is_binary {
+            return Vec::new();
+        }
+        let total = self.line_count();
+        let cap = max_rows.clamp(100, 2000);
+        let step = if total > cap {
+            (total as f64 / cap as f64).ceil() as usize
+        } else {
+            1
+        };
+        let mut rows = Vec::with_capacity((total / step).min(cap) + 1);
+        let mut l = 0;
+        while l < total {
+            let text = self.line_text_without_newline(l);
+            let mut indent: u16 = 0;
+            for b in text.bytes() {
+                match b {
+                    b' ' => indent = indent.saturating_add(1),
+                    b'\t' => indent = indent.saturating_add(4),
+                    _ => break,
+                }
+            }
+            let trimmed = text.trim();
+            let len = trimmed.chars().count().min(120) as u16;
+            let tone = if trimmed.starts_with("//") || trimmed.starts_with('#') || trimmed.starts_with("/*") {
+                1
+            } else if trimmed.starts_with("fn ")
+                || trimmed.starts_with("pub ")
+                || trimmed.starts_with("function ")
+                || trimmed.starts_with("export ")
+                || trimmed.starts_with("class ")
+                || trimmed.starts_with("struct ")
+                || trimmed.starts_with("def ")
+                || trimmed.starts_with('<')
+            {
+                2
+            } else if trimmed.contains('"') || trimmed.contains('\'') {
+                3
+            } else {
+                0
+            };
+            rows.push(MinimapRow { indent, len, tone });
+            l += step;
+        }
+        rows
     }
 
     fn word_bounds_at(&self, pos: usize) -> (usize, usize) {
@@ -1083,6 +1242,28 @@ fn is_word_char(c: char) -> bool {
     c.is_alphanumeric() || c == '_'
 }
 
+/// 采样前 8KB 判断是否为二进制文件或不受支持的文本编码
+fn is_binary_or_unsupported(bytes: &[u8]) -> bool {
+    if bytes.is_empty() {
+        return false;
+    }
+    // UTF-8 BOM / UTF-16LE BOM / UTF-16BE BOM 属于合法文本编码
+    if encoding_rs::Encoding::for_bom(bytes).is_some() {
+        return false;
+    }
+    let sample = &bytes[..bytes.len().min(8192)];
+    let mut suspicious = 0usize;
+    for &b in sample {
+        if b == 0 {
+            return true;
+        }
+        if (b < 0x09) || (0x0E..=0x1F).contains(&b) || b == 0x7F {
+            suspicious += 1;
+        }
+    }
+    suspicious * 10 > sample.len()
+}
+
 fn decode_bytes(bytes: &[u8]) -> (String, String) {
     if let Some((enc, bom_len)) = encoding_rs::Encoding::for_bom(bytes) {
         let (cow, _, _) = enc.decode(&bytes[bom_len..]);
@@ -1110,9 +1291,42 @@ fn encode_text(text: &str, encoding_name: &str) -> (Vec<u8>, String) {
             out.extend_from_slice(text.as_bytes());
             (out, "UTF-8 with BOM".to_string())
         }
-        "GB18030" | "GBK" | "GB2312" => {
+        "GB18030" => {
             let (cow, _, _) = encoding_rs::GB18030.encode(text);
             (cow.into_owned(), "GB18030".to_string())
+        }
+        "GBK" | "GB2312" => {
+            let (cow, _, _) = encoding_rs::GBK.encode(text);
+            (cow.into_owned(), "GBK".to_string())
+        }
+        "BIG5" => {
+            let (cow, _, _) = encoding_rs::BIG5.encode(text);
+            (cow.into_owned(), "Big5".to_string())
+        }
+        "SHIFT_JIS" | "SHIFT-JIS" | "SJIS" => {
+            let (cow, _, _) = encoding_rs::SHIFT_JIS.encode(text);
+            (cow.into_owned(), "Shift_JIS".to_string())
+        }
+        "EUC-JP" => {
+            let (cow, _, _) = encoding_rs::EUC_JP.encode(text);
+            (cow.into_owned(), "EUC-JP".to_string())
+        }
+        "EUC-KR" => {
+            let (cow, _, _) = encoding_rs::EUC_KR.encode(text);
+            (cow.into_owned(), "EUC-KR".to_string())
+        }
+        "WINDOWS-1252" | "ISO-8859-1" | "LATIN1" => {
+            let (cow, _, _) = encoding_rs::WINDOWS_1252.encode(text);
+            let label = if encoding_name.eq_ignore_ascii_case("ISO-8859-1") {
+                "ISO-8859-1"
+            } else {
+                "Windows-1252"
+            };
+            (cow.into_owned(), label.to_string())
+        }
+        "WINDOWS-1251" => {
+            let (cow, _, _) = encoding_rs::WINDOWS_1251.encode(text);
+            (cow.into_owned(), "Windows-1251".to_string())
         }
         "UTF-16LE" => {
             let mut out = Vec::with_capacity(2 + text.len() * 2);
