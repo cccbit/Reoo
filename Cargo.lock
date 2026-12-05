@@ -1468,7 +1468,7 @@ dependencies = [
 
 [[package]]
 name = "http-body-util"
-version = "0.1.4"
+version = "0.1.5"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "23169fe34a5fbcdd3f3862e78fb9b6fccd5f02a6dc6f732547005d45631ce71c"
 dependencies = [
@@ -2841,7 +2841,7 @@ checksum = "d902046e6a28a1e4c3cab97258a0ce11e994903f01c2d97a9447a0b3df85f4f6"
 
 [[package]]
 name = "reoo"
-version = "0.1.4"
+version = "0.1.5"
 dependencies = [
  "arboard",
  "parking_lot",
@@ -2859,7 +2859,7 @@ dependencies = [
 
 [[package]]
 name = "reoo-core"
-version = "0.1.4"
+version = "0.1.5"
 dependencies = [
  "encoding_rs",
  "memmap2",
@@ -2872,7 +2872,7 @@ dependencies = [
 
 [[package]]
 name = "reoo-search"
-version = "0.1.4"
+version = "0.1.5"
 dependencies = [
  "grep-matcher",
  "grep-regex",
@@ -2883,7 +2883,7 @@ dependencies = [
 
 [[package]]
 name = "reoo-workspace"
-version = "0.1.4"
+version = "0.1.5"
 dependencies = [
  "directories",
  "ignore",
@@ -3312,7 +3312,7 @@ checksum = "3a219298ac11a56ea9a6d2120044824d6f01aeb034955e7af7bc16858527deea"
 
 [[package]]
 name = "simdutf8"
-version = "0.1.4"
+version = "0.1.5"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "e3a9fe34e3e7a50316060351f37187a3f546bce95496156754b601a5fa71b76e"
 
