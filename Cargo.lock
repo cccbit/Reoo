@@ -2841,7 +2841,7 @@ checksum = "d902046e6a28a1e4c3cab97258a0ce11e994903f01c2d97a9447a0b3df85f4f6"
 
 [[package]]
 name = "reoo"
-version = "0.1.4"
+version = "0.1.5"
 dependencies = [
  "arboard",
  "parking_lot",
@@ -2859,7 +2859,7 @@ dependencies = [
 
 [[package]]
 name = "reoo-core"
-version = "0.1.4"
+version = "0.1.5"
 dependencies = [
  "encoding_rs",
  "memmap2",
@@ -2872,7 +2872,7 @@ dependencies = [
 
 [[package]]
 name = "reoo-search"
-version = "0.1.4"
+version = "0.1.5"
 dependencies = [
  "grep-matcher",
  "grep-regex",
@@ -2883,7 +2883,7 @@ dependencies = [
 
 [[package]]
 name = "reoo-workspace"
-version = "0.1.4"
+version = "0.1.5"
 dependencies = [
  "directories",
  "ignore",
@@ -3582,7 +3582,7 @@ dependencies = [
 
 [[package]]
 name = "tao-macros"
-version = "0.1.4"
+version = "0.1.5"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "5f7eeb6d99155545da6150a1795945f16ac9c178deb2a5f2e74d776107bd5849"
 dependencies = [
@@ -4146,7 +4146,7 @@ checksum = "8df9b6e13f2d32c91b9bd719c00d1958837bc7dec474d94952798cc8e69eeec3"
 
 [[package]]
 name = "tracing"
-version = "0.1.44"
+version = "0.1.54"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "63e71662fa4b2a2c3a26f570f037eb95bb1f85397f3cd8076caed2f026a6d100"
 dependencies = [
