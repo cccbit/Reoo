@@ -1164,10 +1164,37 @@ pub fn run() {
                 let _ = init_session_into_state(&state, 50);
             });
 
-            // Linux (WebKitGTK) 与 macOS (WKWebView) 立即显示窗口，避免隐藏窗口下 WebKit 挂起合成导致空白
-            #[cfg(any(target_os = "linux", target_os = "macos"))]
+            // 按用户主题设置与系统外观动态同步原生窗口底色，彻底消除 macOS/Windows 浅色模式启动闪黑屏
             if let Some(win) = app.get_webview_window("main") {
-                let _ = win.show();
+                let saved_theme = reoo_workspace::load_session()
+                    .map(|s| s.theme)
+                    .unwrap_or_else(|| "system".to_string());
+                let is_dark = match saved_theme.as_str() {
+                    "dark" => true,
+                    "light" => false,
+                    _ => matches!(win.theme(), Ok(tauri::Theme::Dark)),
+                };
+                let bg = if is_dark {
+                    tauri::window::Color(0x0e, 0x10, 0x15, 0xff)
+                } else {
+                    tauri::window::Color(0xfa, 0xfb, 0xfd, 0xff)
+                };
+                let _ = win.set_background_color(Some(bg));
+                match saved_theme.as_str() {
+                    "dark" => {
+                        let _ = win.set_theme(Some(tauri::Theme::Dark));
+                    }
+                    "light" => {
+                        let _ = win.set_theme(Some(tauri::Theme::Light));
+                    }
+                    _ => {}
+                }
+
+                // Linux (WebKitGTK) 与 macOS (WKWebView) 立即显示窗口，避免隐藏窗口下 WebKit 挂起合成导致空白
+                #[cfg(any(target_os = "linux", target_os = "macos"))]
+                {
+                    let _ = win.show();
+                }
             }
 
             Ok(())
