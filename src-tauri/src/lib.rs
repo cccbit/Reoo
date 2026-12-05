@@ -1164,8 +1164,8 @@ pub fn run() {
                 let _ = init_session_into_state(&state, 50);
             });
 
-            // Linux WebKitGTK 立即显示窗口，避免部分桌面环境下隐藏窗口合成空白
-            #[cfg(target_os = "linux")]
+            // Linux (WebKitGTK) 与 macOS (WKWebView) 立即显示窗口，避免隐藏窗口下 WebKit 挂起合成导致空白
+            #[cfg(any(target_os = "linux", target_os = "macos"))]
             if let Some(win) = app.get_webview_window("main") {
                 let _ = win.show();
             }

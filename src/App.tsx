@@ -147,19 +147,28 @@ export default function App() {
 
     const mq = window.matchMedia("(prefers-color-scheme: dark)");
     const onMqChange = (ev: MediaQueryListEvent) => setSystemPrefersDark(ev.matches);
-    mq.addEventListener("change", onMqChange);
+    if (typeof mq.addEventListener === "function") {
+      mq.addEventListener("change", onMqChange);
+    } else if (typeof mq.addListener === "function") {
+      mq.addListener(onMqChange);
+    }
 
-    // 兜底显示定时器：确保窗口在任何情况下都不会保持隐藏
+    // 兜底显示定时器：直接调用 winShow，避免 macOS WKWebView 在隐藏窗口下节流 requestAnimationFrame
     let windowShown = false;
-    const revealWindow = () => {
+    const revealWindow = (immediate = false) => {
       if (windowShown) return;
       windowShown = true;
-      requestAnimationFrame(() => {
+      const doShow = () => {
         api.winShow().catch(() => {});
         api.winFocus().catch(() => {});
-      });
+      };
+      if (immediate) {
+        doShow();
+      } else {
+        requestAnimationFrame(doShow);
+      }
     };
-    const fallbackTimer = window.setTimeout(revealWindow, 450);
+    const fallbackTimer = window.setTimeout(() => revealWindow(true), 350);
 
     try {
       const init = await api.restoreOrInitSession(currentVisibleLines);
@@ -269,23 +278,32 @@ export default function App() {
       }
     };
 
-    const unlistenClose = await api.onWinCloseRequested((event) => {
-      if (allowImmediateClose) return;
-      const dirtyList = tabs().filter((item) => item.dirty);
-      if (dirtyList.length > 0) {
-        event.preventDefault();
-        setConfirmExitOpen(true);
-      } else {
-        event.preventDefault();
-        finalizeAndExit();
-      }
-    });
+    let unlistenClose: (() => void) | null = null;
+    try {
+      unlistenClose = await api.onWinCloseRequested((event) => {
+        if (allowImmediateClose) return;
+        const dirtyList = tabs().filter((item) => item.dirty);
+        if (dirtyList.length > 0) {
+          event.preventDefault();
+          setConfirmExitOpen(true);
+        } else {
+          event.preventDefault();
+          finalizeAndExit();
+        }
+      });
+    } catch {
+      // 忽略监听注册异常
+    }
 
     window.addEventListener("keydown", onGlobalKey);
     onCleanup(() => {
-      unlistenClose();
+      unlistenClose?.();
       window.removeEventListener("contextmenu", blockNativeContextMenu);
-      mq.removeEventListener("change", onMqChange);
+      if (typeof mq.removeEventListener === "function") {
+        mq.removeEventListener("change", onMqChange);
+      } else if (typeof mq.removeListener === "function") {
+        mq.removeListener(onMqChange);
+      }
       window.removeEventListener("keydown", onGlobalKey);
       window.clearTimeout(hotExitTimer);
     });
