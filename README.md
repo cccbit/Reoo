@@ -109,4 +109,4 @@ git push origin v0.1.0
 
 ## 开源协议
 
-本项目基于 [MIT License](LICENSE) 开源。欢迎提交 Issue 与 Pull Request！
+本项目基于 [GPL-3.0](LICENSE) 开源。欢迎提交 Issue 与 Pull Request！
