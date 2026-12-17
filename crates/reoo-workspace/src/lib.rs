@@ -50,6 +50,14 @@ fn default_font_family() -> String {
     "default".to_string()
 }
 
+fn default_sidebar_open() -> bool {
+    true
+}
+
+fn default_auto_update() -> bool {
+    true
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
 pub struct SessionSnapshot {
     pub workspace_root: Option<String>,
@@ -68,6 +76,10 @@ pub struct SessionSnapshot {
     pub font_size: u32,
     #[serde(default = "default_font_family")]
     pub font_family: String,
+    #[serde(default = "default_sidebar_open")]
+    pub sidebar_open: bool,
+    #[serde(default = "default_auto_update")]
+    pub auto_update: bool,
     pub tabs: Vec<HotExitTab>,
 }
 

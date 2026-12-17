@@ -1,6 +1,14 @@
-import { For, createEffect, createSignal, onCleanup, onMount } from "solid-js";
-import { ExternalLink, Minus, Plus, X } from "lucide-solid";
-import { AccentColor, api, FontFamilyId, StartupMode, ThemeMode } from "../api/bridge";
+import { For, Show, createEffect, createSignal, onCleanup, onMount } from "solid-js";
+import { ArrowDownToLine, ExternalLink, Loader2, Minus, Plus, RefreshCw, X } from "lucide-solid";
+import {
+  AccentColor,
+  api,
+  FontFamilyId,
+  StartupMode,
+  ThemeMode,
+  UpdateCheckResult,
+  UpdateDownloadProgress,
+} from "../api/bridge";
 import { I18nDict, Locale } from "../i18n";
 
 const ACCENT_PRESETS: { id: AccentColor; swatch: string; zh: string; en: string }[] = [
@@ -22,6 +30,13 @@ interface SettingsDialogProps {
   wordWrap: boolean;
   fontSize: number;
   fontFamily: FontFamilyId;
+  autoUpdate: boolean;
+  updateChecking: boolean;
+  updateInstalling: boolean;
+  updateProgress: UpdateDownloadProgress | null;
+  availableUpdate: UpdateCheckResult | null;
+  updateUpToDate: boolean;
+  updateError: string | null;
   t: I18nDict;
   onClose: () => void;
   onThemeChange: (mode: ThemeMode) => void;
@@ -31,6 +46,9 @@ interface SettingsDialogProps {
   onWordWrapChange: (enabled: boolean) => void;
   onFontSizeChange: (size: number) => void;
   onFontFamilyChange: (family: FontFamilyId) => void;
+  onAutoUpdateChange: (enabled: boolean) => void;
+  onCheckUpdate: () => void;
+  onInstallUpdate: () => void;
 }
 
 export function SettingsDialog(props: SettingsDialogProps) {
@@ -276,23 +294,88 @@ export function SettingsDialog(props: SettingsDialogProps) {
             </button>
           </div>
         </div>
+
+        <div class="settings-row">
+          <span class="settings-label">{props.t.settingsAutoUpdate}</span>
+          <div class="segmented">
+            <button
+              type="button"
+              class={`seg-btn${props.autoUpdate ? " active" : ""}`}
+              onClick={() => props.onAutoUpdateChange(true)}
+            >
+              {props.t.wordWrapOn}
+            </button>
+            <button
+              type="button"
+              class={`seg-btn${!props.autoUpdate ? " active" : ""}`}
+              onClick={() => props.onAutoUpdateChange(false)}
+            >
+              {props.t.wordWrapOff}
+            </button>
+          </div>
+        </div>
       </div>
 
       <div class="settings-footer">
         <button
           type="button"
           class="settings-link"
-          title="https://github.com/cccbit/Reoo.git"
+          title="https://github.com/cccbit/Reoo"
           onClick={() =>
-            api.openExternalUrl("https://github.com/cccbit/Reoo.git").catch(() => { })
+            api.openExternalUrl("https://github.com/cccbit/Reoo").catch(() => { })
           }
         >
           <span>GitHub · cccbit/Reoo</span>
           <ExternalLink size={11} />
         </button>
-        <span>
-          Reoo {props.t.versionLabel} v{appVersion()}
-        </span>
+        <div class="settings-footer-right">
+          <Show
+            when={props.availableUpdate}
+            fallback={
+              <button
+                type="button"
+                class="settings-link"
+                disabled={props.updateChecking}
+                title={props.updateError ?? undefined}
+                onClick={props.onCheckUpdate}
+              >
+                <RefreshCw size={11} class={props.updateChecking ? "spin" : undefined} />
+                <span>
+                  {props.updateChecking
+                    ? props.t.checkingUpdate
+                    : props.updateUpToDate
+                      ? props.t.updateUpToDate
+                      : props.t.checkUpdateBtn}
+                </span>
+              </button>
+            }
+          >
+            {(upd) => (
+              <button
+                type="button"
+                class="settings-link accent"
+                disabled={props.updateInstalling}
+                onClick={props.onInstallUpdate}
+              >
+                {props.updateInstalling ? (
+                  <Loader2 size={11} class="spin" />
+                ) : (
+                  <ArrowDownToLine size={11} />
+                )}
+                <span>
+                  {props.updateInstalling
+                    ? props.updateProgress?.phase === "installing"
+                      ? props.t.updateInstalling
+                      : props.t.updateDownloading(props.updateProgress?.percent ?? 0)
+                    : props.t.updateAvailableBadge(upd().latest_version)}
+                </span>
+              </button>
+            )}
+          </Show>
+          <span>
+            v{appVersion()}
+          </span>
+        </div>
       </div>
     </dialog>
   );

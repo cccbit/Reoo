@@ -1,6 +1,8 @@
 import { batch, For, Show, createEffect, createMemo, createSignal, onCleanup, onMount } from "solid-js";
 import {
+  ArrowDownToLine,
   FilePlus2,
+  Loader2,
   Maximize2,
   Minus,
   Monitor,
@@ -15,9 +17,12 @@ import {
   AccentColor,
   api,
   FontFamilyId,
+  LineEnding,
   StartupMode,
   TabMeta,
   ThemeMode,
+  UpdateCheckResult,
+  UpdateDownloadProgress,
   ViewportSnapshot,
   WorkspaceFileEntry,
 } from "./api/bridge";
@@ -29,6 +34,7 @@ import { CommandPalette, PaletteCommand } from "./components/CommandPalette";
 import { SettingsDialog } from "./components/SettingsDialog";
 import { ConfirmCloseDialog } from "./components/ConfirmCloseDialog";
 import { MenuBar, TopMenuGroup } from "./components/MenuBar";
+import { StatusMenuOption, StatusMenuPicker } from "./components/StatusMenuPicker";
 import reooIcon from "./assets/reoo-icon.png";
 
 function applyColorSchemeMeta(mode: ThemeMode) {
@@ -48,6 +54,85 @@ function applyColorSchemeMeta(mode: ThemeMode) {
     } else {
       localStorage.setItem("reoo-color-scheme", mode);
     }
+  } catch {
+    // 忽略存储受限环境
+  }
+}
+
+const SYNTAX_LANGUAGES: readonly [string, string][] = [
+  ["plaintext", "Plain Text"],
+  ["rust", "Rust"],
+  ["typescript", "TypeScript"],
+  ["javascript", "JavaScript"],
+  ["python", "Python"],
+  ["json", "JSON"],
+  ["toml", "TOML"],
+  ["yaml", "YAML"],
+  ["markdown", "Markdown"],
+  ["html", "HTML"],
+  ["css", "CSS"],
+  ["go", "Go"],
+  ["c", "C"],
+  ["cpp", "C++"],
+  ["shell", "Shell"],
+];
+
+const SYNTAX_OPTIONS: readonly StatusMenuOption[] = SYNTAX_LANGUAGES.map(([id, label]) => ({
+  id,
+  label,
+}));
+
+const ENCODINGS: readonly [string, string][] = [
+  ["UTF-8", "UTF-8"],
+  ["UTF-8 with BOM", "UTF-8 with BOM"],
+  ["UTF-16LE", "UTF-16LE"],
+  ["UTF-16BE", "UTF-16BE"],
+  ["GB18030", "GB18030"],
+  ["GBK", "GBK (GB2312)"],
+  ["Big5", "Big5"],
+  ["Shift_JIS", "Shift_JIS"],
+  ["EUC-JP", "EUC-JP"],
+  ["EUC-KR", "EUC-KR"],
+  ["Windows-1252", "Windows-1252"],
+  ["ISO-8859-1", "ISO-8859-1"],
+  ["Windows-1251", "Windows-1251"],
+];
+
+const ENCODING_OPTIONS: readonly StatusMenuOption[] = ENCODINGS.map(([id, label]) => ({
+  id,
+  label,
+}));
+
+const LINE_ENDINGS: readonly [LineEnding, string][] = [
+  ["LF", "Unix (LF)"],
+  ["CRLF", "Windows (CRLF)"],
+  ["CR", "Mac (CR)"],
+];
+
+const LINE_ENDING_OPTIONS: readonly StatusMenuOption[] = LINE_ENDINGS.map(([id, label]) => ({
+  id,
+  label,
+}));
+
+function getSyntaxLabel(langId: string): string {
+  return SYNTAX_LANGUAGES.find(([id]) => id === langId)?.[1] ?? langId;
+}
+
+function getLineEndingLabel(eol: LineEnding): string {
+  return LINE_ENDINGS.find(([id]) => id === eol)?.[1] ?? eol;
+}
+
+function readInitialSidebarOpen(): boolean {
+  try {
+    return localStorage.getItem("reoo-sidebar-open") !== "false";
+  } catch {
+    return true;
+  }
+}
+
+function writeSidebarOpenCache(open: boolean) {
+  try {
+    localStorage.setItem("reoo-sidebar-open", open ? "true" : "false");
   } catch {
     // 忽略存储受限环境
   }
@@ -73,11 +158,18 @@ export default function App() {
   const [showMinimap, setShowMinimap] = createSignal<boolean>(true);
   const [fontSize, setFontSize] = createSignal<number>(14);
   const [fontFamily, setFontFamily] = createSignal<FontFamilyId>("default");
+  const [autoUpdate, setAutoUpdate] = createSignal<boolean>(true);
+  const [availableUpdate, setAvailableUpdate] = createSignal<UpdateCheckResult | null>(null);
+  const [updateChecking, setUpdateChecking] = createSignal<boolean>(false);
+  const [updateInstalling, setUpdateInstalling] = createSignal<boolean>(false);
+  const [updateProgress, setUpdateProgress] = createSignal<UpdateDownloadProgress | null>(null);
+  const [updateUpToDate, setUpdateUpToDate] = createSignal<boolean>(false);
+  const [updateError, setUpdateError] = createSignal<string | null>(null);
   const [systemPrefersDark, setSystemPrefersDark] = createSignal(
     window.matchMedia("(prefers-color-scheme: dark)").matches
   );
 
-  const [sidebarOpen, setSidebarOpen] = createSignal(true);
+  const [sidebarOpen, setSidebarOpen] = createSignal(readInitialSidebarOpen());
   const [sidebarMode, setSidebarMode] = createSignal<"files" | "search">("files");
   const [paletteOpen, setPaletteOpen] = createSignal(false);
   const [palettePrefix, setPalettePrefix] = createSignal("");
@@ -92,9 +184,67 @@ export default function App() {
   let currentStartLine = 0;
   let currentVisibleLines = 50;
   let hotExitTimer: number | undefined;
+  let autoUpdateTimer: number | undefined;
   let allowImmediateClose = false;
 
   const requestEditorFocus = () => setFocusNonce((n) => n + 1);
+
+  const checkForUpdate = async (manual = false) => {
+    if (updateChecking() || updateInstalling()) return;
+    setUpdateChecking(true);
+    setUpdateError(null);
+    if (manual) setUpdateUpToDate(false);
+    try {
+      const res = await api.checkForUpdate();
+      if (res.has_update) {
+        setAvailableUpdate(res);
+        setUpdateUpToDate(false);
+      } else {
+        setAvailableUpdate(null);
+        if (manual) setUpdateUpToDate(true);
+      }
+    } catch (err) {
+      if (manual) {
+        setUpdateError(err instanceof Error ? err.message : String(err));
+      }
+    } finally {
+      setUpdateChecking(false);
+    }
+  };
+
+  const handleInstallUpdate = async () => {
+    const upd = availableUpdate();
+    if (!upd || updateInstalling()) return;
+
+    if (!upd.asset_url || !upd.asset_name) {
+      api.openExternalUrl(upd.release_url).catch(() => {});
+      return;
+    }
+
+    setUpdateInstalling(true);
+    setUpdateError(null);
+    setUpdateProgress({ downloaded: 0, total: upd.asset_size ?? 0, percent: 0, phase: "downloading" });
+    try {
+      const result = await api.downloadAndInstallUpdate(
+        upd.asset_url,
+        upd.asset_name,
+        upd.asset_size
+      );
+      if (result.should_exit) {
+        if (dirtyTabs().length === 0) {
+          await finalizeAndExit();
+        } else {
+          setConfirmExitOpen(true);
+          setUpdateInstalling(false);
+        }
+      } else {
+        setUpdateInstalling(false);
+      }
+    } catch (err) {
+      setUpdateError(err instanceof Error ? err.message : String(err));
+      setUpdateInstalling(false);
+    }
+  };
 
   const scheduleHotExitSave = () => {
     window.clearTimeout(hotExitTimer);
@@ -109,7 +259,9 @@ export default function App() {
           startupMode(),
           wordWrap(),
           fontSize(),
-          fontFamily()
+          fontFamily(),
+          sidebarOpen(),
+          autoUpdate()
         )
         .catch(() => {});
     }, 350);
@@ -193,6 +345,11 @@ export default function App() {
       setWordWrap(init.word_wrap ?? true);
       setFontSize(init.font_size >= 11 && init.font_size <= 26 ? init.font_size : 14);
       setFontFamily((init.font_family as FontFamilyId) || "default");
+      const restoredSidebar = init.sidebar_open ?? true;
+      setSidebarOpen(restoredSidebar);
+      writeSidebarOpenCache(restoredSidebar);
+      const restoredAutoUpdate = init.auto_update ?? true;
+      setAutoUpdate(restoredAutoUpdate);
       // 首屏数据落位后立即呈现窗口，彻底消除 WebView2 初始化黑屏
       revealWindow();
       requestEditorFocus();
@@ -203,6 +360,13 @@ export default function App() {
         window.setTimeout(() => {
           refreshWorkspaceIndex(root);
         }, 500);
+      }
+
+      // 延迟静默检查 GitHub 新版本，完全不影响冷启动速度
+      if (restoredAutoUpdate) {
+        autoUpdateTimer = window.setTimeout(() => {
+          void checkForUpdate(false);
+        }, 1800);
       }
     } catch {
       revealWindow();
@@ -236,10 +400,10 @@ export default function App() {
         setSettingsOpen(true);
       } else if (ctrl && lower === "b") {
         e.preventDefault();
-        setSidebarOpen((v) => !v);
+        setSidebarOpenMode(!sidebarOpen());
       } else if (ctrl && shift && lower === "f") {
         e.preventDefault();
-        setSidebarOpen(true);
+        setSidebarOpenMode(true);
         setSidebarMode("search");
       } else if (ctrl && !shift && lower === "f") {
         e.preventDefault();
@@ -295,9 +459,53 @@ export default function App() {
       // 忽略监听注册异常
     }
 
+    let wheelZoomAccum = 0;
+    let lastWheelZoomTime = 0;
+    const onGlobalWheel = (e: WheelEvent) => {
+      if (!(e.ctrlKey || (isMac && e.metaKey))) return;
+      if (e.deltaY === 0) return;
+      e.preventDefault();
+
+      const now = performance.now();
+      if (now - lastWheelZoomTime > 300) {
+        wheelZoomAccum = 0;
+      }
+      lastWheelZoomTime = now;
+
+      let step = 0;
+      if (Math.abs(e.deltaY) >= 40) {
+        wheelZoomAccum = 0;
+        step = e.deltaY < 0 ? 1 : -1;
+      } else {
+        wheelZoomAccum += e.deltaY;
+        if (Math.abs(wheelZoomAccum) >= 36) {
+          step = wheelZoomAccum < 0 ? 1 : -1;
+          wheelZoomAccum = 0;
+        }
+      }
+
+      if (step !== 0) {
+        const next = Math.min(26, Math.max(11, fontSize() + step));
+        if (next !== fontSize()) {
+          setFontSizeMode(next);
+        }
+      }
+    };
+
+    let unlistenUpdateProgress: (() => void) | null = null;
+    try {
+      unlistenUpdateProgress = await api.onUpdateProgress((progress) => {
+        setUpdateProgress(progress);
+      });
+    } catch {
+      // 忽略监听注册异常
+    }
+
     window.addEventListener("keydown", onGlobalKey);
+    window.addEventListener("wheel", onGlobalWheel, { passive: false });
     onCleanup(() => {
       unlistenClose?.();
+      unlistenUpdateProgress?.();
       window.removeEventListener("contextmenu", blockNativeContextMenu);
       if (typeof mq.removeEventListener === "function") {
         mq.removeEventListener("change", onMqChange);
@@ -305,7 +513,9 @@ export default function App() {
         mq.removeListener(onMqChange);
       }
       window.removeEventListener("keydown", onGlobalKey);
+      window.removeEventListener("wheel", onGlobalWheel);
       window.clearTimeout(hotExitTimer);
+      window.clearTimeout(autoUpdateTimer);
     });
   });
 
@@ -448,7 +658,7 @@ export default function App() {
     const dir = await api.pickFolder();
     if (!dir) return;
     setWorkspaceRoot(dir);
-    setSidebarOpen(true);
+    setSidebarOpenMode(true);
     setSidebarMode("files");
     await refreshWorkspaceIndex(dir);
     scheduleHotExitSave();
@@ -473,7 +683,9 @@ export default function App() {
         startupMode(),
         wordWrap(),
         fontSize(),
-        fontFamily()
+        fontFamily(),
+        sidebarOpen(),
+        autoUpdate()
       )
       .catch(() => {});
     await api.exitApp();
@@ -553,6 +765,20 @@ export default function App() {
     scheduleHotExitSave();
   };
 
+  const setSidebarOpenMode = (next: boolean) => {
+    setSidebarOpen(next);
+    writeSidebarOpenCache(next);
+    scheduleHotExitSave();
+  };
+
+  const setAutoUpdateMode = (next: boolean) => {
+    setAutoUpdate(next);
+    scheduleHotExitSave();
+    if (next && !availableUpdate()) {
+      void checkForUpdate(false);
+    }
+  };
+
   const themeLabel = () => {
     const m = theme();
     if (m === "dark") return t().themeDark;
@@ -574,21 +800,10 @@ export default function App() {
         {
           type: "submenu",
           label: t().cmdSaveWithEncoding,
-          items: [
-            { label: "UTF-8", action: () => handleSaveWithEncoding("UTF-8") },
-            { label: "UTF-8 with BOM", action: () => handleSaveWithEncoding("UTF-8 with BOM") },
-            { label: "UTF-16LE", action: () => handleSaveWithEncoding("UTF-16LE") },
-            { label: "UTF-16BE", action: () => handleSaveWithEncoding("UTF-16BE") },
-            { label: "GB18030", action: () => handleSaveWithEncoding("GB18030") },
-            { label: "GBK (GB2312)", action: () => handleSaveWithEncoding("GBK") },
-            { label: "Big5", action: () => handleSaveWithEncoding("Big5") },
-            { label: "Shift_JIS", action: () => handleSaveWithEncoding("Shift_JIS") },
-            { label: "EUC-JP", action: () => handleSaveWithEncoding("EUC-JP") },
-            { label: "EUC-KR", action: () => handleSaveWithEncoding("EUC-KR") },
-            { label: "Windows-1252", action: () => handleSaveWithEncoding("Windows-1252") },
-            { label: "ISO-8859-1", action: () => handleSaveWithEncoding("ISO-8859-1") },
-            { label: "Windows-1251", action: () => handleSaveWithEncoding("Windows-1251") },
-          ],
+          items: ENCODINGS.map(([encId, encLabel]) => ({
+            label: encLabel,
+            action: () => handleSaveWithEncoding(encId),
+          })),
         },
         {
           type: "item",
@@ -650,7 +865,7 @@ export default function App() {
           label: t().cmdGlobalSearch,
           shortcut: "Ctrl+Shift+F",
           action: () => {
-            setSidebarOpen(true);
+            setSidebarOpenMode(true);
             setSidebarMode("search");
           },
         },
@@ -703,7 +918,7 @@ export default function App() {
           type: "item",
           label: sidebarOpen() ? t().cmdHideSidebar : t().cmdShowSidebar,
           shortcut: "Ctrl+B",
-          action: () => setSidebarOpen((v) => !v),
+          action: () => setSidebarOpenMode(!sidebarOpen()),
         },
         {
           type: "item",
@@ -714,23 +929,7 @@ export default function App() {
         {
           type: "submenu",
           label: t().viewSyntax,
-          items: [
-            ["plaintext", "Plain Text"],
-            ["rust", "Rust"],
-            ["typescript", "TypeScript"],
-            ["javascript", "JavaScript"],
-            ["python", "Python"],
-            ["json", "JSON"],
-            ["toml", "TOML"],
-            ["yaml", "YAML"],
-            ["markdown", "Markdown"],
-            ["html", "HTML"],
-            ["css", "CSS"],
-            ["go", "Go"],
-            ["c", "C"],
-            ["cpp", "C++"],
-            ["shell", "Shell"],
-          ].map(([langId, langLabel]) => ({
+          items: SYNTAX_LANGUAGES.map(([langId, langLabel]) => ({
             label: langLabel,
             checked: (viewport()?.language ?? "plaintext") === langId,
             action: () =>
@@ -768,20 +967,12 @@ export default function App() {
         {
           type: "submenu",
           label: t().viewLineEndings,
-          items: [
-            {
-              label: "Unix (LF)",
-              checked: (viewport()?.line_ending ?? "LF") === "LF",
-              action: () =>
-                runBufferAction((id, s, c) => api.setLineEnding(id, "LF", s, c)),
-            },
-            {
-              label: "Windows (CRLF)",
-              checked: viewport()?.line_ending === "CRLF",
-              action: () =>
-                runBufferAction((id, s, c) => api.setLineEnding(id, "CRLF", s, c)),
-            },
-          ],
+          items: LINE_ENDINGS.map(([eolId, eolLabel]) => ({
+            label: eolLabel,
+            checked: viewport()?.line_ending === eolId,
+            action: () =>
+              runBufferAction((id, s, c) => api.setLineEnding(id, eolId, s, c)),
+          })),
         },
         { type: "sep" },
         {
@@ -887,7 +1078,7 @@ export default function App() {
       label: t().cmdGlobalSearch,
       shortcut: "Ctrl+Shift+F",
       run: () => {
-        setSidebarOpen(true);
+        setSidebarOpenMode(true);
         setSidebarMode("search");
       },
     },
@@ -895,7 +1086,7 @@ export default function App() {
       id: "toggle-sidebar",
       label: t().cmdToggleSidebar,
       shortcut: "Ctrl+B",
-      run: () => setSidebarOpen((v) => !v),
+      run: () => setSidebarOpenMode(!sidebarOpen()),
     },
     {
       id: "toggle-word-wrap",
@@ -973,7 +1164,7 @@ export default function App() {
           <button
             class="icon-btn"
             title={t().toggleSidebar}
-            onClick={() => setSidebarOpen((v) => !v)}
+            onClick={() => setSidebarOpenMode(!sidebarOpen())}
           >
             <PanelLeft size={15} />
           </button>
@@ -1011,7 +1202,43 @@ export default function App() {
         </div>
 
         <div class="titlebar-right">
+          <Show when={availableUpdate()}>
+            {(upd) => {
+              const label = () => {
+                if (updateInstalling()) {
+                  return updateProgress()?.phase === "installing"
+                    ? t().updateInstalling
+                    : t().updateDownloading(updateProgress()?.percent ?? 0);
+                }
+                if (updateError()) return t().updateRetry;
+                return t().updateAvailableBadge(upd().latest_version);
+              };
+              const tip = () =>
+                updateError()
+                  ? t().updateFailedTooltip(updateError()!)
+                  : t().updateAvailableTooltip(upd().latest_version);
+              return (
+                <button
+                  type="button"
+                  class={`update-pill-btn${updateError() && !updateInstalling() ? " error" : ""}`}
+                  disabled={updateInstalling()}
+                  title={tip()}
+                  aria-label={tip()}
+                  onClick={handleInstallUpdate}
+                >
+                  {updateInstalling() ? (
+                    <Loader2 size={12} class="spin" />
+                  ) : (
+                    <ArrowDownToLine size={12} />
+                  )}
+                  <span>{label()}</span>
+                </button>
+              );
+            }}
+          </Show>
+
           <button
+            type="button"
             class="icon-btn"
             title={`${t().cmdFind} (Ctrl+F)`}
             aria-label={t().cmdFind}
@@ -1023,6 +1250,23 @@ export default function App() {
           </button>
 
           <button
+            type="button"
+            class="icon-btn"
+            title={t().themeTooltip(themeLabel())}
+            aria-label={t().themeTooltip(themeLabel())}
+            onClick={cycleTheme}
+          >
+            {theme() === "dark" ? (
+              <Moon size={15} />
+            ) : theme() === "light" ? (
+              <Sun size={15} />
+            ) : (
+              <Monitor size={15} />
+            )}
+          </button>
+
+          <button
+            type="button"
             class="icon-btn"
             title={t().settings}
             aria-label={t().settings}
@@ -1102,6 +1346,13 @@ export default function App() {
       {/* 24px 极简核心状态栏 */}
       <footer class="statusbar">
         <div class="status-group">
+          <Show when={viewport()}>
+            {(vp) => (
+              <span class="status-pill">
+                {t().lineCol(vp().primary_line + 1, vp().primary_col + 1)}
+              </span>
+            )}
+          </Show>
           <Show when={viewport()?.large_file_mode}>
             <span class="status-pill accent">{t().largeFile}</span>
           </Show>
@@ -1110,40 +1361,56 @@ export default function App() {
               {t().cursorsCount(viewport()?.cursor_count ?? 1)}
             </span>
           </Show>
-          <Show when={activeTab()?.title}>
-            <span class="status-pill">{activeTab()?.title}</span>
-          </Show>
         </div>
 
         <div class="status-group">
           <Show when={viewport()}>
             {(vp) => (
               <>
-                <span class="status-pill">
-                  {t().lineCol(vp().primary_line + 1, vp().primary_col + 1)}
-                </span>
-                <span class="status-pill">{vp().encoding}</span>
-                <span class="status-pill">{vp().line_ending}</span>
-                <span class="status-pill" style={{ "text-transform": "uppercase" }}>
-                  {vp().language}
-                </span>
+                <StatusMenuPicker
+                  id="encoding-picker"
+                  displayText={vp().encoding}
+                  tooltip={t().encodingTooltip(vp().encoding)}
+                  groupLabel={t().statusEncoding}
+                  selectedId={vp().encoding}
+                  options={ENCODING_OPTIONS}
+                  disabled={vp().is_binary}
+                  onSelect={(enc) => {
+                    runBufferAction((id, s, c) => api.setEncoding(id, enc, s, c));
+                    requestEditorFocus();
+                  }}
+                />
+                <StatusMenuPicker
+                  id="eol-picker"
+                  displayText={vp().line_ending}
+                  tooltip={t().lineEndingTooltip(getLineEndingLabel(vp().line_ending))}
+                  groupLabel={t().viewLineEndings}
+                  selectedId={vp().line_ending}
+                  options={LINE_ENDING_OPTIONS}
+                  disabled={vp().is_binary}
+                  onSelect={(eol) => {
+                    runBufferAction((id, s, c) =>
+                      api.setLineEnding(id, eol as LineEnding, s, c)
+                    );
+                    requestEditorFocus();
+                  }}
+                />
+                <StatusMenuPicker
+                  id="syntax-picker"
+                  displayText={vp().language}
+                  tooltip={t().syntaxTooltip(getSyntaxLabel(vp().language))}
+                  groupLabel={t().viewSyntax}
+                  selectedId={vp().language}
+                  options={SYNTAX_OPTIONS}
+                  uppercase
+                  onSelect={(langId) => {
+                    runBufferAction((id, s, c) => api.setLanguage(id, langId, s, c));
+                    requestEditorFocus();
+                  }}
+                />
               </>
             )}
           </Show>
-          <button
-            class="status-btn"
-            title={t().themeTooltip(themeLabel())}
-            aria-label={t().themeTooltip(themeLabel())}
-            onClick={cycleTheme}
-          >
-            {theme() === "dark" ? (
-              <Moon size={12} />
-            ) : theme() === "light" ? (
-              <Sun size={12} />
-            ) : (
-              <Monitor size={12} />
-            )}
-          </button>
         </div>
       </footer>
 
@@ -1170,6 +1437,13 @@ export default function App() {
         wordWrap={wordWrap()}
         fontSize={fontSize()}
         fontFamily={fontFamily()}
+        autoUpdate={autoUpdate()}
+        updateChecking={updateChecking()}
+        updateInstalling={updateInstalling()}
+        updateProgress={updateProgress()}
+        availableUpdate={availableUpdate()}
+        updateUpToDate={updateUpToDate()}
+        updateError={updateError()}
         t={t()}
         onClose={() => {
           setSettingsOpen(false);
@@ -1182,6 +1456,9 @@ export default function App() {
         onWordWrapChange={setWordWrapMode}
         onFontSizeChange={setFontSizeMode}
         onFontFamilyChange={setFontFamilyMode}
+        onAutoUpdateChange={setAutoUpdateMode}
+        onCheckUpdate={() => void checkForUpdate(true)}
+        onInstallUpdate={() => void handleInstallUpdate()}
       />
 
       <ConfirmCloseDialog

@@ -560,10 +560,23 @@ export function EditorViewport(props: EditorViewportProps) {
     });
   });
 
-  // 字号变化时重新计算可见行数
+  // 字号变化时重新计算可见行数并补齐视口切片
+  let lastFetchedFontSize: number | null = null;
   createEffect(() => {
-    const _fs = props.fontSize;
+    const fs = props.fontSize;
     recalcLayout();
+    const id = props.tabId;
+    if (lastFetchedFontSize !== null && lastFetchedFontSize !== fs && id && scrollerRef) {
+      const lh = lineHeight();
+      const nextStart = Math.max(0, Math.floor(scrollerRef.scrollTop / lh) - 4);
+      setStartLine(nextStart);
+      props.onScrollLineChange(nextStart, visibleLines());
+      api
+        .getViewport(id, nextStart, visibleLines())
+        .then(props.onViewportUpdate)
+        .catch(() => {});
+    }
+    lastFetchedFontSize = fs;
   });
 
   createEffect(() => {

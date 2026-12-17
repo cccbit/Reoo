@@ -1,4 +1,5 @@
 pub mod buffer;
+pub mod format;
 pub mod highlight;
 pub mod history;
 pub mod selection;

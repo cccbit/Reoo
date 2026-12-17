@@ -29,6 +29,8 @@ pub struct AppState {
     pub word_wrap: Mutex<bool>,
     pub font_size: Mutex<u32>,
     pub font_family: Mutex<String>,
+    pub sidebar_open: Mutex<bool>,
+    pub auto_update: Mutex<bool>,
     pub preloaded: Mutex<bool>,
     next_id: AtomicU64,
 }
@@ -46,6 +48,8 @@ impl Default for AppState {
             word_wrap: Mutex::new(true),
             font_size: Mutex::new(14),
             font_family: Mutex::new("default".to_string()),
+            sidebar_open: Mutex::new(true),
+            auto_update: Mutex::new(true),
             preloaded: Mutex::new(false),
             next_id: AtomicU64::new(1),
         }

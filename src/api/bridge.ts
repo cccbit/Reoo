@@ -1,4 +1,5 @@
 import { invoke } from "@tauri-apps/api/core";
+import { listen } from "@tauri-apps/api/event";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { open as openDialog, save as saveDialog } from "@tauri-apps/plugin-dialog";
 
@@ -47,6 +48,8 @@ export interface CursorStateSnapshot {
   cursor_count: number;
 }
 
+export type LineEnding = "LF" | "CRLF" | "CR";
+
 export interface ViewportSnapshot {
   total_lines: number;
   total_chars: number;
@@ -59,7 +62,7 @@ export interface ViewportSnapshot {
   cursor_count: number;
   dirty: boolean;
   encoding: string;
-  line_ending: "LF" | "CRLF";
+  line_ending: LineEnding;
   language: string;
   large_file_mode: boolean;
   is_binary: boolean;
@@ -117,9 +120,34 @@ export interface InitSessionResponse {
   word_wrap: boolean;
   font_size: number;
   font_family: FontFamilyId;
+  sidebar_open: boolean;
+  auto_update: boolean;
   active_tab_id: string | null;
   tabs: TabMeta[];
   active_viewport: ViewportSnapshot | null;
+}
+
+export interface UpdateCheckResult {
+  current_version: string;
+  latest_version: string;
+  has_update: boolean;
+  release_url: string;
+  release_notes: string;
+  asset_name: string | null;
+  asset_url: string | null;
+  asset_size: number | null;
+}
+
+export interface UpdateDownloadProgress {
+  downloaded: number;
+  total: number;
+  percent: number;
+  phase: "downloading" | "installing" | "error";
+}
+
+export interface UpdateInstallResult {
+  installer_path: string;
+  should_exit: boolean;
 }
 
 export interface FileNode {
@@ -216,7 +244,9 @@ export const api = {
     startupMode: StartupMode,
     wordWrap: boolean,
     fontSize: number,
-    fontFamily: FontFamilyId
+    fontFamily: FontFamilyId,
+    sidebarOpen: boolean,
+    autoUpdate: boolean
   ) =>
     invoke<void>("save_hot_exit_session", {
       activeTabId,
@@ -228,6 +258,8 @@ export const api = {
       wordWrap,
       fontSize,
       fontFamily,
+      sidebarOpen,
+      autoUpdate,
     }),
 
   openFile: (path: string, startLine: number, lineCount: number) =>
@@ -407,13 +439,26 @@ export const api = {
 
   setLineEnding: (
     tabId: string,
-    lineEnding: "LF" | "CRLF",
+    lineEnding: LineEnding,
     startLine: number,
     lineCount: number
   ) =>
     invoke<ViewportSnapshot>("buffer_set_line_ending", {
       tabId,
       lineEnding,
+      startLine,
+      lineCount,
+    }),
+
+  setEncoding: (
+    tabId: string,
+    encoding: string,
+    startLine: number,
+    lineCount: number
+  ) =>
+    invoke<ViewportSnapshot>("buffer_set_encoding", {
+      tabId,
+      encoding,
       startLine,
       lineCount,
     }),
@@ -531,6 +576,19 @@ export const api = {
     }),
 
   getAppVersion: () => invoke<string>("get_app_version"),
+  checkForUpdate: () => invoke<UpdateCheckResult>("check_for_update"),
+  downloadAndInstallUpdate: (
+    assetUrl: string,
+    assetName: string,
+    expectedSize: number | null
+  ) =>
+    invoke<UpdateInstallResult>("download_and_install_update", {
+      assetUrl,
+      assetName,
+      expectedSize,
+    }),
+  onUpdateProgress: (cb: (progress: UpdateDownloadProgress) => void) =>
+    listen<UpdateDownloadProgress>("update-download-progress", (e) => cb(e.payload)),
   exitApp: () => invoke<void>("exit_app"),
   readClipboard: () => invoke<string>("clipboard_read_text"),
   writeClipboard: (text: string) => invoke<void>("clipboard_write_text", { text }),

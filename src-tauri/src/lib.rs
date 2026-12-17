@@ -1,4 +1,5 @@
 mod state;
+mod updater;
 
 use reoo_core::{
     CursorStateSnapshot, LineEnding, MinimapRow, MoveDir, SearchMatch, TextBuffer, ViewportSnapshot,
@@ -49,6 +50,8 @@ pub struct InitSessionResponse {
     pub word_wrap: bool,
     pub font_size: u32,
     pub font_family: String,
+    pub sidebar_open: bool,
+    pub auto_update: bool,
     pub active_tab_id: Option<String>,
     pub tabs: Vec<TabMeta>,
     pub active_viewport: Option<ViewportSnapshot>,
@@ -92,6 +95,8 @@ fn init_session_into_state(state: &AppState, viewport_lines: usize) -> InitSessi
             word_wrap: *state.word_wrap.lock(),
             font_size: *state.font_size.lock(),
             font_family: state.font_family.lock().clone(),
+            sidebar_open: *state.sidebar_open.lock(),
+            auto_update: *state.auto_update.lock(),
             active_tab_id: active_id,
             tabs: tabs_meta,
             active_viewport,
@@ -111,6 +116,8 @@ fn init_session_into_state(state: &AppState, viewport_lines: usize) -> InitSessi
     let mut word_wrap = true;
     let mut font_size: u32 = 14;
     let mut font_family = "default".to_string();
+    let mut sidebar_open = true;
+    let mut auto_update = true;
     let mut workspace_root: Option<String> = None;
 
     if let Some(ref snap) = saved {
@@ -133,6 +140,8 @@ fn init_session_into_state(state: &AppState, viewport_lines: usize) -> InitSessi
         if !snap.font_family.is_empty() {
             font_family = snap.font_family.clone();
         }
+        sidebar_open = snap.sidebar_open;
+        auto_update = snap.auto_update;
     }
 
     *state.theme.lock() = theme.clone();
@@ -142,6 +151,8 @@ fn init_session_into_state(state: &AppState, viewport_lines: usize) -> InitSessi
     *state.word_wrap.lock() = word_wrap;
     *state.font_size.lock() = font_size;
     *state.font_family.lock() = font_family.clone();
+    *state.sidebar_open.lock() = sidebar_open;
+    *state.auto_update.lock() = auto_update;
 
     let mut tabs_meta: Vec<TabMeta> = Vec::new();
     let mut active_id: Option<String> = None;
@@ -272,6 +283,8 @@ fn init_session_into_state(state: &AppState, viewport_lines: usize) -> InitSessi
         word_wrap,
         font_size,
         font_family,
+        sidebar_open,
+        auto_update,
         active_tab_id: active_id,
         tabs: tabs_meta,
         active_viewport,
@@ -298,6 +311,8 @@ async fn save_hot_exit_session(
     word_wrap: bool,
     font_size: u32,
     font_family: String,
+    sidebar_open: bool,
+    auto_update: bool,
 ) -> Result<(), String> {
     *state.workspace_root.lock() = workspace_root.clone();
     *state.theme.lock() = theme.clone();
@@ -307,6 +322,8 @@ async fn save_hot_exit_session(
     *state.word_wrap.lock() = word_wrap;
     *state.font_size.lock() = font_size;
     *state.font_family.lock() = font_family.clone();
+    *state.sidebar_open.lock() = sidebar_open;
+    *state.auto_update.lock() = auto_update;
 
     let snapshot = {
         let buffers = state.buffers.lock();
@@ -358,6 +375,8 @@ async fn save_hot_exit_session(
             word_wrap,
             font_size,
             font_family,
+            sidebar_open,
+            auto_update,
             tabs,
         }
     };
@@ -727,6 +746,20 @@ fn buffer_set_line_ending(
 }
 
 #[tauri::command]
+fn buffer_set_encoding(
+    state: State<'_, AppState>,
+    tab_id: String,
+    encoding: String,
+    start_line: usize,
+    line_count: usize,
+) -> Result<ViewportSnapshot, String> {
+    with_buffer(&state, &tab_id, |e| {
+        e.buffer.set_encoding(&encoding);
+        e.buffer.viewport_slice(start_line, line_count.max(40))
+    })
+}
+
+#[tauri::command]
 fn buffer_set_indentation(
     state: State<'_, AppState>,
     tab_id: String,
@@ -947,6 +980,27 @@ async fn workspace_search(
 #[tauri::command]
 fn get_app_version() -> String {
     env!("CARGO_PKG_VERSION").to_string()
+}
+
+#[tauri::command]
+async fn check_for_update() -> Result<updater::UpdateCheckResult, String> {
+    tokio::task::spawn_blocking(updater::check_github_update)
+        .await
+        .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+async fn download_and_install_update(
+    app: tauri::AppHandle,
+    asset_url: String,
+    asset_name: String,
+    expected_size: Option<u64>,
+) -> Result<updater::UpdateInstallResult, String> {
+    tokio::task::spawn_blocking(move || {
+        updater::download_and_install_update(&app, &asset_url, &asset_name, expected_size)
+    })
+    .await
+    .map_err(|e| e.to_string())?
 }
 
 #[tauri::command]
@@ -1222,6 +1276,7 @@ pub fn run() {
             buffer_format_document,
             buffer_set_language,
             buffer_set_line_ending,
+            buffer_set_encoding,
             buffer_set_indentation,
             buffer_goto_definition,
             buffer_select_all,
@@ -1240,6 +1295,8 @@ pub fn run() {
             workspace_list_files,
             workspace_search,
             get_app_version,
+            check_for_update,
+            download_and_install_update,
             exit_app,
             clipboard_read_text,
             clipboard_write_text,

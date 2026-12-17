@@ -28,6 +28,21 @@ pub enum BufferError {
 pub enum LineEnding {
     Lf,
     Crlf,
+    Cr,
+}
+
+impl LineEnding {
+    /// 返回当前操作系统的默认行结束符（Windows 为 CRLF，Unix/macOS 为 LF）
+    pub fn platform_default() -> Self {
+        #[cfg(target_os = "windows")]
+        {
+            Self::Crlf
+        }
+        #[cfg(not(target_os = "windows"))]
+        {
+            Self::Lf
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -130,12 +145,8 @@ pub struct TextBuffer {
 
 impl TextBuffer {
     pub fn new_empty(initial_text: &str, language: Option<&str>) -> Self {
-        let normalized = initial_text.replace("\r\n", "\n");
-        let line_ending = if initial_text.contains("\r\n") {
-            LineEnding::Crlf
-        } else {
-            LineEnding::Lf
-        };
+        let line_ending = detect_line_ending(initial_text);
+        let normalized = normalize_newlines(initial_text);
         Self {
             rope: Rope::from_str(&normalized),
             path: None,
@@ -168,7 +179,7 @@ impl TextBuffer {
                     rope: Rope::new(),
                     path: Some(path.to_path_buf()),
                     encoding: "BINARY".to_string(),
-                    line_ending: LineEnding::Lf,
+                    line_ending: LineEnding::platform_default(),
                     selections: SelectionSet::single(0),
                     history: UndoHistory::new(10),
                     dirty: false,
@@ -184,16 +195,8 @@ impl TextBuffer {
         };
 
         let (decoded, encoding_name) = decode_bytes(&raw_bytes);
-        let line_ending = if decoded.contains("\r\n") {
-            LineEnding::Crlf
-        } else {
-            LineEnding::Lf
-        };
-        let normalized = if line_ending == LineEnding::Crlf {
-            decoded.replace("\r\n", "\n")
-        } else {
-            decoded
-        };
+        let line_ending = detect_line_ending(&decoded);
+        let normalized = normalize_newlines(&decoded);
 
         let language = detect_language(path);
 
@@ -227,6 +230,18 @@ impl TextBuffer {
         }
     }
 
+    pub fn set_encoding(&mut self, encoding_name: &str) {
+        if self.is_binary {
+            return;
+        }
+        let canonical = canonical_encoding_name(encoding_name);
+        if self.encoding != canonical {
+            self.encoding = canonical;
+            self.dirty = true;
+            self.version += 1;
+        }
+    }
+
     pub fn set_indentation(&mut self, tab_size: usize, use_spaces: bool) {
         self.tab_size = tab_size.clamp(1, 8);
         self.use_spaces = use_spaces;
@@ -252,10 +267,11 @@ impl TextBuffer {
             None => self.path.clone().ok_or(BufferError::MissingPath)?,
         };
 
-        let mut content = self.rope.to_string();
-        if self.line_ending == LineEnding::Crlf {
-            content = content.replace('\n', "\r\n");
-        }
+        let content = match self.line_ending {
+            LineEnding::Lf => self.rope.to_string(),
+            LineEnding::Crlf => self.rope.to_string().replace('\n', "\r\n"),
+            LineEnding::Cr => self.rope.to_string().replace('\n', "\r"),
+        };
 
         let (bytes, canonical_enc) = encode_text(&content, encoding_name);
 
@@ -319,7 +335,7 @@ impl TextBuffer {
 
     /// 原子多光标文本插入（支持换行自动缩进）
     pub fn insert_text(&mut self, raw_text: &str) {
-        let text = raw_text.replace("\r\n", "\n");
+        let text = normalize_newlines(raw_text);
         let before = self.selections.clone();
         let mut ops = Vec::with_capacity(self.selections.ranges.len());
 
@@ -633,28 +649,15 @@ impl TextBuffer {
         self.version += 1;
     }
 
-    /// 轻量内置文档格式化（JSON 严格美化；其他代码规范行尾空白、缩进与末尾换行）
+    /// 轻量内置文档格式化（支持 JSON、Python、Rust/JS/TS/Go/C/C++、CSS、TOML 等语言）
     pub fn format_document(&mut self) -> Result<bool, BufferError> {
         let original = self.rope.to_string();
-        let formatted = if self.language == "json" {
-            match serde_json::from_str::<serde_json::Value>(&original) {
-                Ok(val) => serde_json::to_string_pretty(&val).unwrap_or_else(|_| original.clone()),
-                Err(_) => return Ok(false),
-            }
-        } else {
-            let mut out_lines: Vec<String> = original
-                .lines()
-                .map(|l| l.trim_end_matches([' ', '\t']).replace('\t', "    "))
-                .collect();
-            while out_lines.last().is_some_and(|l| l.is_empty()) {
-                out_lines.pop();
-            }
-            let mut joined = out_lines.join("\n");
-            if !joined.is_empty() {
-                joined.push('\n');
-            }
-            joined
-        };
+        let formatted = crate::format::format_document_text(
+            &original,
+            &self.language,
+            self.tab_size,
+            self.use_spaces,
+        );
 
         if formatted == original {
             return Ok(false);
@@ -1283,6 +1286,45 @@ fn decode_bytes(bytes: &[u8]) -> (String, String) {
     (gb_cow.into_owned(), "GB18030".to_string())
 }
 
+fn detect_line_ending(text: &str) -> LineEnding {
+    if text.contains("\r\n") {
+        LineEnding::Crlf
+    } else if text.contains('\n') {
+        LineEnding::Lf
+    } else if text.contains('\r') {
+        LineEnding::Cr
+    } else {
+        LineEnding::platform_default()
+    }
+}
+
+fn normalize_newlines(text: &str) -> String {
+    if text.contains('\r') {
+        text.replace("\r\n", "\n").replace('\r', "\n")
+    } else {
+        text.to_string()
+    }
+}
+
+fn canonical_encoding_name(encoding_name: &str) -> String {
+    match encoding_name.to_uppercase().as_str() {
+        "UTF-8 WITH BOM" | "UTF-8-BOM" => "UTF-8 with BOM",
+        "GB18030" => "GB18030",
+        "GBK" | "GB2312" => "GBK",
+        "BIG5" => "Big5",
+        "SHIFT_JIS" | "SHIFT-JIS" | "SJIS" => "Shift_JIS",
+        "EUC-JP" => "EUC-JP",
+        "EUC-KR" => "EUC-KR",
+        "ISO-8859-1" => "ISO-8859-1",
+        "WINDOWS-1252" | "LATIN1" => "Windows-1252",
+        "WINDOWS-1251" => "Windows-1251",
+        "UTF-16LE" => "UTF-16LE",
+        "UTF-16BE" => "UTF-16BE",
+        _ => "UTF-8",
+    }
+    .to_string()
+}
+
 fn encode_text(text: &str, encoding_name: &str) -> (Vec<u8>, String) {
     match encoding_name.to_uppercase().as_str() {
         "UTF-8 WITH BOM" | "UTF-8-BOM" => {
@@ -1358,7 +1400,7 @@ pub fn detect_language(path: &Path) -> String {
         "rs" => "rust",
         "ts" | "tsx" | "mts" => "typescript",
         "js" | "jsx" | "mjs" | "cjs" => "javascript",
-        "py" | "pyi" => "python",
+        "py" | "pyi" | "pyw" => "python",
         "json" | "jsonc" => "json",
         "toml" => "toml",
         "yaml" | "yml" => "yaml",
@@ -1403,5 +1445,36 @@ mod tests {
         buf.set_cursor_at_line_col(0, 2, false);
         buf.insert_text("，极简");
         assert_eq!(buf.line_text_without_newline(0), "你好，极简世界");
+    }
+
+    #[test]
+    fn test_format_python_document_and_undo() {
+        let mut buf = TextBuffer::new_empty("a=1\nb=2\nprint（a+b）", Some("python"));
+        assert!(buf.format_document().unwrap());
+        assert_eq!(buf.rope.to_string(), "a = 1\nb = 2\nprint（a + b）\n");
+        assert!(!buf.format_document().unwrap());
+        assert!(buf.undo());
+        assert_eq!(buf.rope.to_string(), "a=1\nb=2\nprint（a+b）");
+    }
+
+    #[test]
+    fn test_line_ending_defaults_cr_and_encoding_switch() {
+        let empty = TextBuffer::new_empty("", Some("plaintext"));
+        assert_eq!(empty.line_ending, LineEnding::platform_default());
+
+        let mut cr_buf = TextBuffer::new_empty("line1\rline2\rline3", Some("plaintext"));
+        assert_eq!(cr_buf.line_ending, LineEnding::Cr);
+        assert_eq!(cr_buf.line_count(), 3);
+        assert_eq!(cr_buf.line_text_without_newline(1), "line2");
+
+        cr_buf.set_encoding("GB18030");
+        assert_eq!(cr_buf.encoding, "GB18030");
+        assert!(cr_buf.dirty);
+
+        let tmp = std::env::temp_dir().join("reoo_test_cr_line_ending.txt");
+        cr_buf.save(Some(&tmp)).unwrap();
+        let raw = std::fs::read(&tmp).unwrap();
+        let _ = std::fs::remove_file(&tmp);
+        assert_eq!(raw, b"line1\rline2\rline3");
     }
 }
